@@ -15,6 +15,9 @@ from commit_gate.ops import AddEdge, SetField, UpsertNode
 from commit_gate.proposal import Proposal
 from commit_gate.state import ReadView
 from commit_gate.vocab import AttemptStatus
+from context_compiler import CompiledDispatch
+from .schemas import validate
+from .soundness import validate_formal_search_result
 
 __all__ = ["Dispatcher", "ScriptedDispatcher", "result_to_proposal"]
 
@@ -22,7 +25,7 @@ __all__ = ["Dispatcher", "ScriptedDispatcher", "result_to_proposal"]
 class Dispatcher:
     """A worker-class router: run one leased move to a structured result."""
 
-    def run(self, lease, context: Mapping[str, Any]) -> Mapping[str, Any]:
+    def run(self, lease, context: CompiledDispatch) -> Mapping[str, Any]:
         raise NotImplementedError
 
 
@@ -31,11 +34,11 @@ class ScriptedDispatcher(Dispatcher):
 
     def __init__(
         self,
-        handlers: Mapping[str, Callable[[Any, Mapping[str, Any]], Mapping[str, Any]]],
+        handlers: Mapping[str, Callable[[Any, CompiledDispatch], Mapping[str, Any]]],
     ):
         self._handlers = dict(handlers)
 
-    def run(self, lease, context: Mapping[str, Any]) -> Mapping[str, Any]:
+    def run(self, lease, context: CompiledDispatch) -> Mapping[str, Any]:
         handler = self._handlers.get(lease.worker_class)
         if handler is None:
             raise NotImplementedError(
@@ -67,19 +70,22 @@ def result_to_proposal(
     """
     worker_class = lease.worker_class
     if worker_class == "formal-atp":
-        ops = formal_result_to_ops(result, view)
+        ops = formal_result_to_ops(result, view, actor=lease.actor)
     elif worker_class == "critic":
         ops = critic_result_to_ops(
-            result,
+            {**result, "actor": lease.actor},
             claim_id=lease.selected_move_id,
-            attempt_id=attempt_id or f"{lease.proof_id}/at-{_next_serial(view, 'at')}",
+            attempt_id=attempt_id or f"{lease.proof_id}/at-{_next_serial(view, 'at', lease.proof_id)}",
         )
-    else:
+    elif worker_class in {"llm-research", "hyperon"}:
         ops = research_result_to_ops(
             result,
             proof_id=lease.proof_id,
             view=view,
+            leased_move_id=lease.selected_move_id,
         )
+    else:
+        raise ValueError(f"worker class {worker_class!r} requires an explicit proposal builder")
     # The gate binds a leased proposal to its holder and move, so both come
     # from the lease the scheduler issued, never from what the worker reports.
     return Proposal(
@@ -95,7 +101,7 @@ def result_to_proposal(
 
 
 def formal_result_to_ops(
-    result: Mapping[str, Any], view: ReadView
+    result: Mapping[str, Any], view: ReadView, *, actor: str = "formal-atp"
 ) -> list[Any]:
     """Ops committing one formal-search-result payload.
 
@@ -104,6 +110,13 @@ def formal_result_to_ops(
     certificates and obstructions. Every op is idempotent, so replaying a
     result already committed leaves committed state unchanged.
     """
+    errors = validate("formal-search-result", result)
+    if errors:
+        raise ValueError("invalid formal result: " + "; ".join(errors))
+    findings = validate_formal_search_result(result)
+    if findings:
+        raise ValueError("unsound formal result: " + "; ".join(item.detail for item in findings))
+    proof_id = result["proof_id"]
     ops: list[Any] = []
 
     for state in result.get("states", []):
@@ -113,6 +126,10 @@ def formal_result_to_ops(
             if key not in ("state_id",) and value is not None
         }
         existing = view.node(state["state_id"])
+        if existing is not None:
+            for key in ("kind", "goal_text", "exact_state_hash", "semantic_signature", "environment_hash"):
+                if key in existing.fields and key in fields and fields[key] != existing.fields[key]:
+                    raise ValueError(f"formal result changed existing state identity {key}")
         if existing is None:
             ops.append(UpsertNode("FormalState", state["state_id"], fields))
         else:
@@ -122,7 +139,7 @@ def formal_result_to_ops(
     disposition = result.get("disposition")
     if run_id is not None:
         existing_run = view.node(run_id)
-        run_fields = {"actor": result.get("actor", "formal-atp"), "status": disposition}
+        run_fields = {"actor": actor, "status": disposition}
         if existing_run is None:
             ops.append(UpsertNode("FormalRun", run_id, run_fields))
         elif disposition:
@@ -190,7 +207,7 @@ def formal_result_to_ops(
 
     checkpoint = result.get("checkpoint")
     if checkpoint and checkpoint.get("frontier_state_ids"):
-        serial = _next_serial(view, "fc")
+        serial = _next_serial(view, "fc", proof_id)
         checkpoint_id = f"{result['proof_id']}/fc-{serial}"
         ops.append(
             UpsertNode(
@@ -198,7 +215,7 @@ def formal_result_to_ops(
                 checkpoint_id,
                 {
                     "epoch_ms": checkpoint.get("epoch_ms", 0),
-                    "actor": result.get("actor", "formal-atp"),
+                    "actor": actor,
                 },
             )
         )
@@ -217,13 +234,13 @@ def formal_result_to_ops(
 
     certificate = result.get("certificate")
     if certificate:
-        certificate_id = f"{result['proof_id']}/cert-{_next_serial(view, 'cert')}"
+        certificate_id = f"{proof_id}/cert-{_next_serial(view, 'cert', proof_id)}"
         ops.append(
             UpsertNode(
                 "Certificate",
                 certificate_id,
                 {
-                    "actor": result.get("actor", "formal-atp"),
+                    "actor": actor,
                     "producer_run_id": result["run_id"],
                     "artifact_hash": certificate["artifact_hash"],
                     "status": certificate.get("status", "candidate"),
@@ -260,7 +277,7 @@ def formal_result_to_ops(
                 {
                     "kind": obstruction["kind"],
                     "description": obstruction.get("description", ""),
-                    "actor": result.get("actor", "formal-atp"),
+                    "actor": actor,
                 },
             )
         )
@@ -315,11 +332,16 @@ def critic_result_to_ops(
 
 
 def research_result_to_ops(
-    result: Mapping[str, Any], *, proof_id: str, view: ReadView
+    result: Mapping[str, Any], *, proof_id: str, view: ReadView,
+    leased_move_id: str | None = None,
 ) -> list[Any]:
     """An explorer outcome: a queued ResearchMove under a parent state."""
     parent_state_id = result["parent_state_id"]
-    serial = _next_serial(view, "rm")
+    if leased_move_id is not None:
+        parents = {edge.src_id for edge in view.edges_to(leased_move_id, "PROPOSES")}
+        if parents != {parent_state_id}:
+            raise ValueError("research result must target the leased move's unique parent")
+    serial = _next_serial(view, "rm", proof_id)
     move_id = result.get("move_id") or f"{proof_id}/rm-{serial}"
     detail = result.get("detail", "")
     return [
@@ -343,14 +365,14 @@ def _advance_status(ops: list[Any], label: str, record, fields: Mapping[str, Any
         ops.append(SetField(label, record.node_id, "status", new_status, prior=current))
 
 
-def _next_serial(view: ReadView, prefix: str) -> int:
+def _next_serial(view: ReadView, prefix: str, proof_id: str) -> int:
     """One past the highest committed ``<prefix>-<serial>`` local id."""
     import re
 
     pattern = re.compile(r"^[^/]+/" + re.escape(prefix) + r"-([1-9][0-9]*)$")
     highest = 0
-    for node_id in getattr(view, "nodes", {}):
-        match = pattern.match(node_id)
+    for record in view.list_nodes(proof_id):
+        match = pattern.match(record.node_id)
         if match:
             highest = max(highest, int(match.group(1)))
     return highest + 1

@@ -81,7 +81,12 @@ CATEGORY_WORKER_CLASS = {
     "research-move": WorkerClass.LLM_RESEARCH.value,
     "formal-run": WorkerClass.FORMAL_ATP.value,
     "critic-task": WorkerClass.CRITIC.value,
+    "obstruction-task": WorkerClass.COORDINATOR.value,
 }
+
+OBSTRUCTION_DISPOSITIONS = frozenset(
+    {RunDisposition.STAGNATED.value, RunDisposition.COUNTEREXAMPLE.value}
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,7 +94,7 @@ class Candidate:
     """One frontier entry: what could be worked on next, and why."""
 
     move_id: str
-    category: str  # research-move | formal-run | critic-task
+    category: str  # research-move | formal-run | critic-task | obstruction-task
     detail: str
     features: Mapping[str, float] = field(default_factory=dict)
     conflict_ids: tuple[str, ...] = ()
@@ -212,7 +217,7 @@ class SchedulerStatistics:
 
 
 class GlobalScheduler:
-    """Chooses among research moves, formal targets and critic tasks."""
+    """Choose among research, formal, critic, and obstruction tasks."""
 
     def __init__(
         self,
@@ -222,12 +227,20 @@ class GlobalScheduler:
         policy: SchedulerPolicy | None = None,
         clock: Callable[[], float] = time.time,
         statistics: SchedulerStatistics | None = None,
+        obstruction_is_handled: Callable[[ReadView, str], bool] | None = None,
     ):
         self._view = view
         self._store = store
         self._policy = policy or SchedulerPolicy()
         self._clock = clock
         self.statistics = statistics or SchedulerStatistics()
+        if obstruction_is_handled is not None and not callable(
+            obstruction_is_handled
+        ):
+            raise TypeError("obstruction_is_handled must be callable")
+        self._obstruction_is_handled = obstruction_is_handled or (
+            lambda _view, _obstruction_id: False
+        )
 
     # -- public entry point -------------------------------------------------
 
@@ -292,7 +305,7 @@ class GlobalScheduler:
             )
         events = self._store.read_events_between(proof_id, view_revision, revision)
         ops = tuple(op for event in events for op in Proposal.from_dict(event).ops)
-        node_ids = dict.fromkeys(self._node_ids(snapshot))
+        node_ids = dict.fromkeys(self._node_ids(snapshot, proof_id))
         node_ids.update((op.node_id, None) for op in ops if isinstance(op, UpsertNode))
         view = JournalOverlayView(snapshot, revision, ops)
         return revision, self._build_frontier(proof_id, view, node_ids)
@@ -390,6 +403,73 @@ class GlobalScheduler:
                         )
                     )
 
+            # Formal failures surfaced to the research/coordinator loop.
+            elif record.label == "Obstruction":
+                if self._obstruction_is_handled(view, node_id):
+                    continue
+                raised_by = view.edges_to(node_id, "RAISED_OBSTRUCTION")
+                if len(raised_by) != 1:
+                    continue
+                run_id = raised_by[0].src_id
+                run = nodes.get(run_id)
+                if (
+                    run is None
+                    or run.label != "FormalRun"
+                    or run.fields.get("status") not in OBSTRUCTION_DISPOSITIONS
+                ):
+                    continue
+                recorded_run = record.fields.get("formal_run_id")
+                if recorded_run is not None and recorded_run != run_id:
+                    continue
+                state_ids = tuple(
+                    dict.fromkeys(
+                        edge.dst_id
+                        for edge in view.edges_from(node_id, "AT_STATE")
+                    )
+                )
+                if not state_ids or any(
+                    (state := nodes.get(state_id)) is None
+                    or state.label != "FormalState"
+                    for state_id in state_ids
+                ):
+                    continue
+                kernels = tuple(
+                    dict.fromkeys(
+                        edge.src_id
+                        for edge in view.edges_to(node_id, "RESOLVES")
+                    )
+                )
+                if len(kernels) != 1:
+                    continue
+                kernel = nodes.get(kernels[0])
+                if kernel is None or kernel.label != "Claim":
+                    continue
+                environments = view.edges_from(run_id, "RAN_UNDER")
+                if len(environments) != 1:
+                    continue
+                environment = nodes.get(environments[0].dst_id)
+                if environment is None or environment.label != "Environment":
+                    continue
+                sibling_ids = tuple(
+                    edge.dst_id
+                    for edge in view.edges_from(run_id, "RAISED_OBSTRUCTION")
+                    if edge.dst_id != node_id
+                )
+                candidates.append(
+                    Candidate(
+                        move_id=node_id,
+                        category="obstruction-task",
+                        detail=f"formal failure raised by {run_id}",
+                        conflict_ids=(run_id, *sibling_ids, *state_ids),
+                        features={
+                            "expected_information_gain": 0.9,
+                            "verification_value": 0.7,
+                            "formalization_readiness": 0.5,
+                            "estimated_cost": 1.5,
+                        },
+                    )
+                )
+
             # Critic tasks: provisional claims with no favorable verdict (3.3).
             elif record.label == "Claim":
                 if record.fields.get("status") != ClaimStatus.PROVISIONAL.value:
@@ -442,15 +522,8 @@ class GlobalScheduler:
         return {"policy_name": self._policy.name, "weights": dict(self._policy.weights)}
 
     # -- helpers ---------------------------------------------------------------
-
-    def _node_ids(self, view: ReadView) -> list[str]:
-        nodes = getattr(view, "nodes", None)
-        if nodes is None:
-            raise TypeError(
-                "frontier construction needs a view exposing known node ids "
-                "(MemoryView provides `.nodes`; Neo4j adapters should query directly)"
-            )
-        return list(nodes.keys())
+    def _node_ids(self, view: ReadView, proof_id: str) -> list[str]:
+        return [record.node_id for record in view.list_nodes(proof_id)]
 
     def _has_favorable_verdict(self, view: ReadView, claim_id: str) -> bool:
         for edge in view.edges_to(claim_id, "REVIEWS_CLAIM"):
