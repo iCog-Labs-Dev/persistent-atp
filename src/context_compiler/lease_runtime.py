@@ -8,6 +8,7 @@ from typing import Protocol
 from commit_gate.state import ReadView
 
 from .dispatch import CompiledDispatch, LeaseLike
+from .critic_runtime import CriticRuntimeConfig, compile_critic_for_lease
 from .errors import ContextValidationError
 from .formal_runtime import FormalRuntimeConfig, compile_formal_for_lease
 from .obstruction_runtime import (
@@ -52,6 +53,7 @@ class ContextLeaseCompiler:
     research: ResearchRuntimeConfig
     formal: FormalRuntimeConfig
     obstruction: ObstructionRuntimeConfig
+    critic: CriticRuntimeConfig = CriticRuntimeConfig()
 
     def __post_init__(self) -> None:
         LeaseSnapshotProvider(self.view, self.journal)
@@ -62,6 +64,7 @@ class ContextLeaseCompiler:
             ("research", self.research, ResearchRuntimeConfig),
             ("formal", self.formal, FormalRuntimeConfig),
             ("obstruction", self.obstruction, ObstructionRuntimeConfig),
+            ("critic", self.critic, CriticRuntimeConfig),
         )
         for name, value, kind in expected:
             if not isinstance(value, kind):
@@ -89,6 +92,8 @@ class ContextLeaseCompiler:
             return compile_obstruction_for_lease(
                 lease, snapshot, self.artifacts, self.obstruction
             )
+        if selected.label == "Claim":
+            return compile_critic_for_lease(lease, snapshot, self.artifacts, self.critic)
         raise ContextValidationError(
             f"selected work {lease.selected_move_id!r} has unsupported label "
             f"{selected.label!r}"

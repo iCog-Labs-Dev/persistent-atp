@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
+import json
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping
 
@@ -12,6 +13,7 @@ from context_compiler import CompiledDispatch, ContextLeaseCompiler, LeaseSnapsh
 from context_compiler.contracts import PacketKind
 from context_compiler.errors import ContextValidationError
 from .dispatch import Dispatcher, result_to_proposal
+from .critic import validate_critic_result
 from .schemas import validate as validate_schema
 from .scheduler import GlobalScheduler, Lease
 
@@ -91,6 +93,8 @@ def run_cycle(
         current = LeaseSnapshotProvider(view, gate.store).for_lease(lease).view
         if compiled.packet.packet_kind is PacketKind.FORMAL:
             _validate_formal_dispatch(compiled, lease)
+        if compiled.packet.packet_kind is PacketKind.CRITIC and compiled.worker_input != compiled.packet.content:
+            raise ContextValidationError("critic worker input differs from its canonical packet")
         if compiled.packet.packet_kind is PacketKind.OBSTRUCTION and proposal_builder is None:
             raise ContextValidationError("obstruction execution requires an explicit proposal builder")
         # A handler may adapt the request in place. Preserve the authoritative
@@ -174,6 +178,13 @@ def _validate_result_binding(result, lease, compiled):
     }.items():
         if key in result and result[key] != expected:
             raise ValueError(f"worker result {key} differs from compiled dispatch")
+    if compiled.packet.packet_kind is PacketKind.CRITIC:
+        payload = json.loads(compiled.packet.content)
+        allowed = {record["id"] for record in payload["sources"] + payload["artifacts"]}
+        validate_critic_result(result, claim_id=lease.selected_move_id, evidence_ids=allowed)
+        if (result["reviewed_input_hash"] != payload["input_hash"]
+                or result["review_source_count"] != len(payload["sources"])):
+            raise ValueError("critic result differs from compiled review sources")
     if compiled.packet.packet_kind is PacketKind.FORMAL:
         request = compiled.worker_input
         for result_key, request_key in (

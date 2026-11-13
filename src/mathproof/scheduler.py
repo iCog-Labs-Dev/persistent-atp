@@ -487,6 +487,8 @@ class GlobalScheduler:
                     continue
                 if self._has_favorable_verdict(view, node_id):
                     continue
+                if self._has_current_critic_review(view, node_id, proof_id):
+                    continue
                 dependencies = len(view.edges_from(node_id, "DEPENDS_ON"))
                 candidates.append(
                     Candidate(
@@ -546,6 +548,36 @@ class GlobalScheduler:
                 and attempt.fields.get("status")
                 in (AttemptStatus.SUPPORTED.value, AttemptStatus.CRITIC_ACCEPTED.value)
             ):
+                return True
+        return False
+
+    def _has_current_critic_review(self, view: ReadView, claim_id: str, proof_id: str) -> bool:
+        """Do not repeatedly dispatch an unchanged negative/inconclusive review.
+
+        The fingerprint covers dependencies and evidence links as well as the
+        target argument. A changed source or an incomplete comparison allows
+        a new review; operational journal revisions alone do not trigger one.
+        """
+        from context_compiler.critic import resolve_critic_task
+        from context_compiler.errors import ContextValidationError
+        from context_compiler.snapshot import ProofSnapshot
+
+        for edge in view.edges_to(claim_id, "REVIEWS_CLAIM"):
+            attempt = view.node(edge.src_id)
+            if attempt is None or attempt.label != "Attempt":
+                continue
+            fields = attempt.fields
+            count = fields.get("review_source_count")
+            if (fields.get("worker_class") != WorkerClass.CRITIC.value
+                    or fields.get("status") not in {AttemptStatus.REFUTED.value, AttemptStatus.PENDING.value}
+                    or type(count) is not int or count <= 0):
+                continue
+            revision = view.snapshot(proof_id)[0]
+            try:
+                current = resolve_critic_task(ProofSnapshot(proof_id, revision, view), claim_id, max_nodes=count)
+            except ContextValidationError:
+                continue
+            if fields.get("reviewed_input_hash") == current.input_hash:
                 return True
         return False
 

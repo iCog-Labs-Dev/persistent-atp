@@ -91,6 +91,7 @@ def router_with(label, node_id):
             WorkerClass.COORDINATOR.value,
             "compile_obstruction_for_lease",
         ),
+        ("Claim", "p1/c-1", WorkerClass.CRITIC.value, "compile_critic_for_lease"),
     ],
 )
 def test_router_selects_compiler_from_committed_node_label(
@@ -113,15 +114,15 @@ def test_router_selects_compiler_from_committed_node_label(
     assert artifacts is router.artifacts
     assert any(
         config is candidate
-        for candidate in (router.research, router.formal, router.obstruction)
+        for candidate in (router.research, router.formal, router.obstruction, router.critic)
     )
 
 
 def test_router_rejects_unsupported_scheduler_task():
-    router = router_with("Claim", "p1/c-1")
+    router = router_with("ResearchState", "p1/rs-1")
     lease = FakeLease(
         worker_class=WorkerClass.CRITIC.value,
-        selected_move_id="p1/c-1",
+        selected_move_id="p1/rs-1",
     )
 
     with pytest.raises(ContextValidationError, match="unsupported label"):
@@ -222,6 +223,7 @@ def test_lease_and_compile_releases_lease_when_compilation_fails():
         ({"research": object()}, "research"),
         ({"formal": object()}, "formal"),
         ({"obstruction": object()}, "obstruction"),
+        ({"critic": object()}, "critic"),
     ],
 )
 def test_router_validates_dependencies(replacement, message):

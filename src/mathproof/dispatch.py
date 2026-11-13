@@ -18,6 +18,7 @@ from commit_gate.vocab import AttemptStatus
 from context_compiler import CompiledDispatch
 from .schemas import validate
 from .soundness import validate_formal_search_result
+from .critic import validate_critic_result
 
 __all__ = ["Dispatcher", "ScriptedDispatcher", "result_to_proposal"]
 
@@ -352,6 +353,9 @@ def critic_result_to_ops(
     result: Mapping[str, Any], *, claim_id: str, attempt_id: str
 ) -> list[Any]:
     """A critic verdict: the Attempt, its review edge, maybe the promotion."""
+    # Actor is injected from the lease by result_to_proposal, never the model.
+    validate_critic_result({key: value for key, value in result.items() if key != "actor"},
+                           claim_id=claim_id)
     verdict = result["verdict"]
     ops: list[Any] = [
         UpsertNode(
@@ -361,13 +365,19 @@ def critic_result_to_ops(
                 "actor": result.get("actor", "critic"),
                 "worker_class": "critic",
                 "status": verdict,
+                "explanation": result["explanation"],
+                "evidence_ids": list(result["evidence_ids"]),
+                "backend_id": result["backend_id"],
+                "context_digest": result["context_digest"],
+                "reviewed_input_hash": result["reviewed_input_hash"],
+                "review_source_count": result["review_source_count"],
             },
         ),
         AddEdge(
             "REVIEWS_CLAIM",
             attempt_id,
             claim_id,
-            result.get("review_edge_id", f"{attempt_id}-reviews"),
+            f"{attempt_id}-reviews",
         ),
     ]
     if verdict in (AttemptStatus.SUPPORTED.value, AttemptStatus.CRITIC_ACCEPTED.value):

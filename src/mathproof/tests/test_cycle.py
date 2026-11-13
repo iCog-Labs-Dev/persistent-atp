@@ -368,9 +368,9 @@ def test_concurrent_commit_is_rejected_by_the_gate_instead_of_rebasing():
     assert case[1].active_leases("p1") == []
 
 
-def test_critic_tasks_fail_explicitly_until_shared_critic_compilation_exists():
-    case=runtime(); seed(case[2],[UpsertNode("Claim","p1/c-1",{"status":"provisional"})])
-    with pytest.raises(ContextValidationError,match="unsupported label"):
+def test_critic_tasks_fail_before_handoff_when_required_argument_is_missing():
+    case=runtime(); seed(case[2],[UpsertNode("Claim","p1/c-1",{"status":"provisional", "claim_text":"True"})])
+    with pytest.raises(ContextValidationError,match="argument"):
         cycle(case,lambda *_: pytest.fail("unexpected worker"),worker_class="critic")
     assert case[1].active_leases("p1") == []
 

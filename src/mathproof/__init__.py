@@ -31,6 +31,7 @@ from .ids import (
     parse_local_id,
 )
 from .http_atp import ATPServiceError, HTTPFormalATP
+from .critic import CriticBackend, CriticHandler, LLMCriticBackend
 from .maths_ai_atp import MathsAIFormalATP
 from .maths_ai_http import MathsAIAPIError, MathsAIHTTPFormalATP, maths_ai_http_atp
 from .soundness import (
@@ -41,6 +42,9 @@ from .soundness import (
 )
 
 __all__ = [
+    "CriticBackend",
+    "CriticHandler",
+    "LLMCriticBackend",
     # ids
     "DERIVED_ID_TYPES",
     "ID_PREFIXES",

@@ -4,12 +4,13 @@ The context compiler reads one fixed revision of proof memory and builds a
 small, worker-facing context packet. Its purpose is to give a worker the
 information needed for one task without sending the entire proof history.
 
-It supports three packet types:
+It supports the following scheduler packet types:
 
 | Type | Consumer | Content |
 | --- | --- | --- |
 | `formal` | Formal ATP | The theorem, Lean declaration, root state, environment, usable premises, prior runs, and execution limits. |
 | `research` | Research worker | The active research state, selected move, required claims, failures, feedback, and alternatives. |
+| `critic` | Critic worker | The exact provisional claim and argument, assumptions, transitive dependencies, linked evidence, and verified artifact bytes. |
 | `obstruction` | Coordinator or obstruction worker | Failed formal states, attempts, diagnostics, suspected causes, and research questions. |
 
 ## How it fits into the system
@@ -209,10 +210,13 @@ Routing is explicit:
 | `FormalRun` | formal context compiler |
 | `FormalDeclaration` | formal preparation-required path |
 | `Obstruction` | obstruction context compiler |
+| `Claim` | critic context compiler (critic lease, provisional claim with an argument) |
 
-Other scheduler work, such as provisional-claim critic tasks, is rejected as
-unsupported by this context runtime instead of being sent to the wrong
-compiler.
+Other scheduler work is rejected as unsupported instead of being sent to the
+wrong compiler. Critic context uses `CriticRuntimeConfig(max_tokens=4000,
+max_nodes=200)` by default. Required evidence and dependencies are never
+silently omitted to meet these limits. Register `mathproof.critic.CriticHandler`
+with a configured backend under the dispatcher's `critic` worker class.
 
 `lease_and_compile()` returns `None` when the scheduler is idle. A successfully
 compiled lease remains active because the worker result must carry its lease ID
@@ -259,9 +263,11 @@ root-state `hypotheses` are validated and retained in their original order in
 both the canonical packet and wire request; malformed context is rejected.
 An explicit empty context remains distinct from unspecified legacy context.
 
-Critic tasks remain unsupported by the shared context runtime. Obstruction
-execution requires a caller-supplied `proposal_builder` and an explicit handled
-marker policy. The cycle does not invent either role's semantics. Worker or
+Critic handlers return a structured review with a claim ID, verdict,
+explanation, and evidence IDs. `CriticHandler` validates these fields and stamps
+backend and context provenance before the gate-only result conversion.
+Obstruction execution requires a caller-supplied `proposal_builder` and an
+explicit handled marker policy. Worker or
 post-handoff validation exceptions retain the fenced lease for host
 reconciliation; failed compilation releases it. Accepted terminal results and
 gate rejections release their leases. Operation/worker success never performs

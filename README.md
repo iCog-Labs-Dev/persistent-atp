@@ -20,17 +20,18 @@ The journal is authoritative. Leases and scheduling events are audited separatel
 - **Formal proof graph:** Exact formal states are OR nodes; a tactic application requires *every* Lean-produced child goal. Failed tactics retain diagnostics and cannot close a state (`src/mathproof/`, `schemas/`).
 - **Global scheduler:** Ranks research moves, formal targets, critic tasks, and obstructions from committed state. `lease_next` grants work atomically under contention with actor, revision, and fencing checks (`src/mathproof/scheduler.py`).
 - **Formal ATP boundary:** Schema-validated HTTP providers and an optional maths-ai/Pantograph/Lean adapter share the formal-search contract. `FakeFormalATP` supports local tests (`src/mathproof/`).
-- **Lease-bound dispatch:** Research and prepared formal work use the shared context compiler, explicit worker handlers, and gate-only result commits. Context packets retain budgets, source manifests, and exact revision/lease identity (`src/context_compiler/`, `src/mathproof/cycle.py`).
+- **Lease-bound dispatch:** Research, critic review, and prepared formal work use the shared context compiler, explicit worker handlers, and gate-only result commits. Context packets retain budgets, source manifests, and exact revision/lease identity (`src/context_compiler/`, `src/mathproof/cycle.py`).
+- **Critic reviews:** Bounded claim/dependency/evidence packets, replaceable review backends, validated verdicts, and journalled explanations and provenance. Unchanged negative or inconclusive reviews are not repeatedly dispatched (`src/mathproof/critic.py`).
 - **Statement alignment:** Informal claims and Lean declarations remain separate. Reviewers produce alignment records, but a model review alone cannot establish a formal proof (`src/alignment/`).
 - **Content-addressed artifacts:** A PostgreSQL store can save exact bytes under `sha256:` identifiers; its schema is applied explicitly (`src/artifacts/`).
 - **MORK tooling:** MeTTa query rules, a file projector, and a proof visualizer live under `mork/`.
 
-The dispatch cycle requires configured worker handlers. Critic context, obstruction-consumer policy, and an OmegaClaw agent service remain separate integrations. Heuristic scores, LLM reviews, and fake ATP output do not count as Lean verification. Formal promotion requires the gate's replay and alignment checks; a deployment must supply independent Lean replay before treating certificates as verified.
+The dispatch cycle requires configured worker handlers. Formal-run preparation and continuation, obstruction-consumer policy, and an OmegaClaw agent service remain separate integrations. Heuristic scores, LLM reviews, and fake ATP output do not count as Lean verification. Formal promotion requires the gate's replay and alignment checks; a deployment must supply independent Lean replay before treating certificates as verified.
 
 ## Context compilation
 
 The context compilation subsystem builds deterministic, budgeted context
-packets for formal ATP, research, and obstruction-analysis tasks. See the
+packets for formal ATP, research, critic review, and obstruction-analysis tasks. See the
 [context compiler guide](src/context_compiler/README.md) for its architecture,
 end-to-end usage, selection behavior, outputs, and current integration
 boundaries.

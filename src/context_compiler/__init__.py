@@ -16,6 +16,8 @@ from .contracts import (
 )
 from .finalize import finalize_packet
 from .dispatch import CompiledDispatch
+from .critic import ResolvedCriticTask, compile_critic, resolve_critic_task
+from .critic_runtime import CriticRuntimeConfig, compile_critic_for_lease
 from .errors import FormalRunPreparationRequired
 from .formal_runtime import (
     FormalLeaseCompiler,
@@ -60,6 +62,11 @@ from .runtime import (
 )
 
 __all__ = [
+    "CriticRuntimeConfig",
+    "ResolvedCriticTask",
+    "compile_critic",
+    "compile_critic_for_lease",
+    "resolve_critic_task",
     "ArtifactReader",
     "AttemptEvidence",
     "CharHeuristicTokenCounter",
