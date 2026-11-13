@@ -81,7 +81,8 @@ def run_cycle(
             or context_compiler.journal is not gate.store):
         raise ContextValidationError("compiler and gate must use the same view and journal")
     lease = scheduler.lease_next(
-        proof_id, worker_class, ttl_seconds=ttl_seconds, actor=actor or worker_class
+        proof_id, worker_class, ttl_seconds=ttl_seconds, actor=actor or worker_class,
+        categories=_dispatch_categories(worker_class, context_compiler),
     )
     if lease is None:
         return CycleDigest.empty_frontier()
@@ -121,6 +122,21 @@ def run_cycle(
         revision=commit.revision, rejections=commit.rejections,
         event_hash=commit.event_hash, compiled_dispatch=compiled,
     )
+
+
+def _dispatch_categories(
+    worker_class: str, compiler: ContextLeaseCompiler,
+) -> frozenset[str]:
+    categories = {
+        "llm-research": {"research-move"},
+        "formal-atp": {"formal-run"},
+        "critic": {"critic-task"},
+    }.get(worker_class, set())
+    if worker_class == compiler.obstruction.consumer_worker_class.value:
+        categories.add("obstruction-task")
+    if not categories:
+        raise ContextValidationError(f"no shared context runtime for worker class {worker_class!r}")
+    return frozenset(categories)
 
 
 def _validate_formal_dispatch(compiled: CompiledDispatch, lease: Lease) -> None:

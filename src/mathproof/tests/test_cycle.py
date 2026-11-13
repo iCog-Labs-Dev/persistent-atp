@@ -5,9 +5,9 @@ from unittest.mock import patch
 import pytest
 
 from commit_gate.gate import CommitGate
-from commit_gate.ops import AddEdge, UpsertNode
+from commit_gate.ops import AddEdge, SetField, UpsertNode
 from commit_gate.proposal import Proposal
-from commit_gate.state import MemoryView
+from commit_gate.state import JournalOverlayView, MemoryView
 from commit_gate.store import JournalStore
 from context_compiler import (
     CompiledDispatch, ContextLeaseCompiler, FormalRuntimeConfig,
@@ -18,8 +18,8 @@ from context_compiler.errors import ContextValidationError, FormalRunPreparation
 from context_compiler.formal import CheckpointPolicy, PremiseAccessibility
 from mathproof.context_compiler import compile_context, compile_formal_request
 from mathproof.cycle import run_cycle
-from mathproof.dispatch import ScriptedDispatcher, result_to_proposal
-from mathproof.scheduler import GlobalScheduler
+from mathproof.dispatch import ScriptedDispatcher, formal_result_to_ops, result_to_proposal
+from mathproof.scheduler import FEATURES, GlobalScheduler, SchedulerPolicy
 
 DIGEST = "sha256:" + "a" * 64
 
@@ -88,7 +88,7 @@ def formal(gate, *, prepared, hypotheses=None):
     ]
     if prepared:
         ops += [
-            UpsertNode("FormalRun","p1/fr-1",{"status":"searching"}),
+            UpsertNode("FormalRun","p1/fr-1",{"status":"searching", "environment_hash":DIGEST}),
             UpsertNode("FormalState","p1/fs-1",{"status":"open","goal_text":"True","exact_state_hash":DIGEST,"semantic_signature":DIGEST,"environment_hash":DIGEST,
                 **({"hypotheses": hypotheses} if hypotheses is not None else {})}),
             UpsertNode("FormalCheckpoint","p1/fc-1",{}),
@@ -132,6 +132,174 @@ def test_shared_research_compiler_works_with_lagging_projection_and_readview_onl
     assert case[1].verify_chain("p1")
     ops=case[1].read_events_between("p1",1,2)[0]["ops"]
     assert any(op.get("id")=="p1/rm-2" for op in ops)
+
+
+def committed_view(case):
+    events = case[1].read_events_between("p1", 0, case[1].head("p1")[0])
+    ops = tuple(op for event in events for op in Proposal.from_dict(event).ops)
+    return JournalOverlayView(case[0], case[1].head("p1")[0], ops)
+
+
+def test_execution_filters_categories_before_priority_scoring():
+    case = runtime()
+    research(case[2])
+    seed(case[2], [UpsertNode("Claim", "p1/c-2", {"status": "provisional"})])
+    # A critic target outranks research even with the wrong-worker penalty.
+    weights = {feature: 0 for feature in FEATURES}
+    weights["verification_value"] = 100
+    scheduler = GlobalScheduler(case[0], case[1], policy=SchedulerPolicy(weights=weights))
+    case = (*case[:3], scheduler, case[4])
+    digest = cycle(case, proposal_result)
+    assert digest.accepted, digest.rejections
+    assert digest.selected_move_id == "p1/rm-1"
+    assert {candidate.move_id for candidate in scheduler.build_frontier("p1")} == {"p1/rm-2", "p1/c-2"}
+
+
+def test_research_worker_is_idle_when_only_critic_work_exists():
+    case = runtime()
+    seed(case[2], [UpsertNode("Claim", "p1/c-1", {"status": "provisional"})])
+    digest = cycle(case, lambda *_: pytest.fail("wrong worker was called"))
+    assert not digest.lease_issued
+    assert case[1].active_leases("p1") == []
+
+
+def test_research_successor_retains_target_and_prerequisites_across_cycles():
+    case = runtime()
+    research(case[2])
+    seed(case[2], [
+        UpsertNode("Claim", "p1/c-2", {"status": "provisional", "claim_text": "A useful prerequisite."}),
+        SetField("ResearchMove", "p1/rm-1", "required_claim_ids", ["p1/c-2"], prior=None),
+    ])
+    first = cycle(case, proposal_result)
+    assert first.accepted, first.rejections
+    current = committed_view(case)
+    assert current.node("p1/rm-1").fields["status"] == "closed"
+    assert current.node("p1/rm-2").fields["required_claim_ids"] == ["p1/c-2"]
+    assert {edge.dst_id for edge in current.edges_from("p1/rm-2", "MOVE_TARGETS")} == {"p1/c-1"}
+    second = cycle(case, proposal_result)
+    assert second.accepted, second.rejections
+    assert second.selected_move_id == "p1/rm-2"
+    assert case[1].verify_chain("p1")
+
+
+@pytest.mark.parametrize("move_id", ["other/rm-2", "p1/rm-1", "p1/rm-99"])
+def test_research_worker_cannot_choose_successor_identity(move_id):
+    case = runtime()
+    research(case[2])
+    with pytest.raises(ValueError, match="host-allocated"):
+        cycle(case, lambda lease, dispatch: {**proposal_result(lease, dispatch), "move_id": move_id})
+    assert case[1].head("p1")[0] == 1
+
+
+@pytest.mark.parametrize("extra", [{"subgoals": ["A", "B"]}, {"claims": []}, {"terminal": False}])
+def test_research_converter_rejects_unsupported_payloads_without_dropping_them(extra):
+    case = runtime()
+    research(case[2])
+    with pytest.raises(ValueError, match="unsupported research result fields"):
+        cycle(case, lambda lease, dispatch: {**proposal_result(lease, dispatch), **extra})
+    assert case[1].head("p1")[0] == 1
+
+
+def test_formal_converter_preserves_tactic_arguments_and_model_provenance():
+    case = runtime()
+    formal(case[2], prepared=True)
+    def worker(lease, dispatch):
+        result = formal_result(dispatch)
+        result["tactic_edges"][0].update(tactic_args=["h"], model_provenance={"search_policy_name": "best-first"})
+        return result
+    digest = cycle(case, worker, worker_class="formal-atp")
+    assert digest.accepted, digest.rejections
+    fields = committed_view(case).node("p1/ta-1").fields
+    assert fields["tactic_args"] == ["h"]
+    assert fields["model_provenance"] == {"search_policy_name": "best-first"}
+
+
+def test_formal_converter_preserves_obstruction_diagnostics_for_shared_compiler():
+    case = runtime()
+    formal(case[2], prepared=True)
+    obstruction = {
+        "obstruction_id": "p1/obs-1", "kind": "missing-lemma", "formal_run_id": "p1/fr-1",
+        "formal_state_ids": ["p1/fs-2"], "environment_hash": DIGEST,
+        "diagnostic_artifacts": [DIGEST], "minimal_state_artifact": DIGEST,
+        "repeated_failure_family": "intro", "suggested_escalation": "bridge-lemma",
+        "premises_considered": ["Nat.zero_le"], "tactic_families_considered": ["intro"],
+        "evidence": [{"kind": "model-score", "note": "heuristic only"}],
+    }
+    def worker(lease, dispatch):
+        result = formal_result(dispatch)
+        result.update(disposition="stagnated", obstructions=[obstruction])
+        return result
+    digest = cycle(case, worker, worker_class="formal-atp")
+    assert digest.accepted, digest.rejections
+    fields = committed_view(case).node("p1/obs-1").fields
+    for key, value in obstruction.items():
+        if key != "obstruction_id":
+            assert fields[key] == value
+
+
+def test_candidate_certificate_retains_environment_binding_without_verification():
+    case = runtime()
+    formal(case[2], prepared=True)
+    def worker(lease, dispatch):
+        result = formal_result(dispatch)
+        result["states"] = [{**result["states"][0], "status": "formally-closed"}]
+        result["tactic_edges"][0].update(subgoal_count=0, produced_goal_ids=[], tactic_label="trivial")
+        result.pop("checkpoint")
+        result.update(disposition="proved-pending-replay", certificate={"status": "candidate", "artifact_hash": DIGEST})
+        return result
+    digest = cycle(case, worker, worker_class="formal-atp")
+    assert digest.accepted, digest.rejections
+    current = committed_view(case)
+    assert current.node("p1/cert-1").fields["environment_hash"] == DIGEST
+    assert current.node("p1/cert-1").fields["status"] == "candidate"
+    assert {edge.dst_id for edge in current.edges_from("p1/cert-1", "CERTIFICATE_ENVIRONMENT")} == {"p1/env-1"}
+    assert current.node("p1/c-1").fields["status"] == "conjectural"
+
+
+def test_existing_tactic_id_cannot_be_reused_with_different_mandatory_children():
+    case = runtime()
+    formal(case[2], prepared=True)
+    def first(lease, dispatch):
+        result = formal_result(dispatch)
+        result["disposition"] = "searching"
+        return result
+    digest = cycle(case, first, worker_class="formal-atp")
+    assert digest.accepted, digest.rejections
+    active = case[1].active_leases("p1")[0]
+    assert case[3].release("p1", active.lease_id, fencing_token=active.fencing_token)
+    def second(lease, dispatch):
+        result = formal_result(dispatch)
+        result["states"][1]["state_id"] = "p1/fs-3"
+        result["tactic_edges"][0]["produced_goal_ids"] = ["p1/fs-3"]
+        result["checkpoint"]["frontier_state_ids"] = ["p1/fs-3"]
+        return result
+    with pytest.raises(ValueError, match="mandatory children"):
+        cycle(case, second, worker_class="formal-atp")
+    assert case[1].head("p1")[0] == 2
+
+
+def test_formal_result_cannot_replace_prepared_root():
+    case = runtime()
+    formal(case[2], prepared=True)
+    def worker(lease, dispatch):
+        result = formal_result(dispatch)
+        result["root_state_id"] = "p1/fs-2"
+        return result
+    with pytest.raises(ValueError, match="committed run root"):
+        cycle(case, worker, worker_class="formal-atp")
+    assert case[1].head("p1")[0] == 1
+
+
+@pytest.mark.parametrize("certificate", [
+    {"status": "replay-accepted", "artifact_hash": DIGEST},
+    {"status": "candidate", "artifact_hash": DIGEST,
+     "replay_result": {"status": "verified", "environment_hash": DIGEST}},
+])
+def test_direct_result_conversion_cannot_bypass_search_replay_boundary(certificate):
+    result = formal_result(None)
+    result["certificate"] = certificate
+    with pytest.raises(ValueError, match="independent replay promotion"):
+        formal_result_to_ops(result, MemoryView())
 
 
 def test_idle_cycle_does_not_compile_or_call_worker():

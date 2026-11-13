@@ -251,16 +251,27 @@ class GlobalScheduler:
         ttl_seconds: float = 600.0,
         *,
         actor: str,
+        categories: frozenset[str] | None = None,
     ) -> Lease | None:
         """`proof-lease-next`: select and lease the best eligible move.
 
         Returns None when no eligible move is free. A changed journal revision
         raises ConcurrencyError; the caller may retry with a fresh snapshot.
         The trusted caller supplies the actual worker's actor and class.
+        ``categories`` restricts eligibility before scoring and claiming. The
+        default retains global advisory selection for coordinator callers;
+        execution callers must pass the categories their handler can consume.
         """
+        if categories is not None and (
+            not isinstance(categories, frozenset)
+            or not categories.issubset(CATEGORY_WORKER_CLASS)
+        ):
+            raise ValueError("categories must be a frozenset of known frontier categories")
         revision, frontier = self._snapshot_frontier(proof_id)
         scored = []
         for candidate in frontier:
+            if categories is not None and candidate.category not in categories:
+                continue
             features = self._feature_vector(candidate, worker_class)
             priority, snapshot = self._policy.score(features)
             scored.append((priority, candidate, snapshot))

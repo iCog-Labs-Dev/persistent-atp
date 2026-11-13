@@ -65,8 +65,8 @@ def result_to_proposal(
       checkpoint/certificate/obstruction ops.
     * ``critic``     -- a verdict becomes the critic's Attempt plus its
       REVIEWS_CLAIM edge (and the claim promotion when favorable).
-    * ``llm-research``/``hyperon`` -- a proposed research move becomes a
-      queued ResearchMove under its parent state.
+    * ``llm-research``/``hyperon`` -- retire the executed move and create a
+      queued successor with the same target and prerequisite claims.
     """
     worker_class = lease.worker_class
     if worker_class == "formal-atp":
@@ -107,12 +107,20 @@ def formal_result_to_ops(
 
     Creates what is absent, annotates what exists: states, tactic edges with
     their required children, checkpoints, terminal dispositions, candidate
-    certificates and obstructions. Every op is idempotent, so replaying a
-    result already committed leaves committed state unchanged.
+    certificates and obstructions. Admission/reconciliation owns result
+    deduplication: committing a fresh checkpoint is a new journal mutation.
     """
     errors = validate("formal-search-result", result)
     if errors:
         raise ValueError("invalid formal result: " + "; ".join(errors))
+    certificate = result.get("certificate")
+    if certificate and (
+        certificate["status"] not in {"candidate", "replay-pending"}
+        or certificate.get("replay_result") is not None
+    ):
+        raise ValueError("search results cannot perform independent replay promotion")
+    if any(state.get("status") == "lean-verified" for state in result["states"]):
+        raise ValueError("search results cannot mark states lean-verified")
     findings = validate_formal_search_result(result)
     if findings:
         raise ValueError("unsound formal result: " + "; ".join(item.detail for item in findings))
@@ -125,6 +133,7 @@ def formal_result_to_ops(
             for key, value in state.items()
             if key not in ("state_id",) and value is not None
         }
+        fields["environment_hash"] = result["environment_hash"]
         existing = view.node(state["state_id"])
         if existing is not None:
             for key in ("kind", "goal_text", "exact_state_hash", "semantic_signature", "environment_hash"):
@@ -139,18 +148,28 @@ def formal_result_to_ops(
     disposition = result.get("disposition")
     if run_id is not None:
         existing_run = view.node(run_id)
-        run_fields = {"actor": actor, "status": disposition}
+        run_fields = {"actor": actor, "status": disposition,
+                      "environment_hash": result["environment_hash"]}
         if existing_run is None:
             ops.append(UpsertNode("FormalRun", run_id, run_fields))
         elif disposition:
             _advance_status(ops, "FormalRun", existing_run, {"status": disposition})
         root_id = result.get("root_state_id")
+        if existing_run is not None:
+            roots = {edge.dst_id for edge in view.edges_from(run_id, "HAS_ROOT")}
+            if root_id is not None and roots != {root_id}:
+                raise ValueError("formal result changed the committed run root")
+            recorded_environment = existing_run.fields.get("environment_hash")
+            if recorded_environment is not None and recorded_environment != result["environment_hash"]:
+                raise ValueError("formal result changed the committed run environment")
         if root_id is not None and existing_run is None:
             ops.append(
                 AddEdge("HAS_ROOT", run_id, root_id, f"{run_id}-root")
             )
         searched = {edge.dst_id for edge in view.edges_from(run_id, "SEARCHES")}
         declaration_id = result.get("declaration_id")
+        if searched and declaration_id is not None and searched != {declaration_id}:
+            raise ValueError("formal result changed the committed run declaration")
         if declaration_id and declaration_id not in searched:
             ops.append(
                 AddEdge("SEARCHES", run_id, declaration_id, f"{run_id}-searches")
@@ -158,7 +177,10 @@ def formal_result_to_ops(
 
     for edge in result.get("tactic_edges", []):
         tactic_id = edge["tactic_id"]
-        if view.node(tactic_id) is None:
+        existing = view.node(tactic_id)
+        if existing is not None:
+            _validate_existing_tactic(edge, existing, view)
+        else:
             fields = {
                 key: value
                 for key, value in edge.items()
@@ -167,17 +189,12 @@ def formal_result_to_ops(
                     "tactic_id",
                     "source_state_id",
                     "produced_goal_ids",
-                    "tactic_args",
-                    "model_provenance",
                 )
                 and value is not None
             }
             fields.setdefault("subgoal_count", len(edge.get("produced_goal_ids", [])))
             if edge.get("tactic_label") is not None:
                 fields["tactic_label"] = edge["tactic_label"]
-            if edge.get("tactic_args") is not None:
-                # Arguments are immutable provenance; keep them addressable.
-                fields["tactic_family"] = str(edge["tactic_args"])
             ops.append(UpsertNode("TacticApplication", tactic_id, fields))
             ops.append(
                 AddEdge(
@@ -243,6 +260,7 @@ def formal_result_to_ops(
                     "actor": actor,
                     "producer_run_id": result["run_id"],
                     "artifact_hash": certificate["artifact_hash"],
+                    "environment_hash": result["environment_hash"],
                     "status": certificate.get("status", "candidate"),
                 },
             )
@@ -266,6 +284,18 @@ def formal_result_to_ops(
                 )
             )
 
+        environments = {edge.dst_id for edge in view.edges_from(result["run_id"], "RAN_UNDER")}
+        if len(environments) != 1:
+            raise ValueError("certificate requires one committed run environment")
+        environment_id = next(iter(environments))
+        environment = view.node(environment_id)
+        if environment is None or environment.fields.get("environment_hash") != result["environment_hash"]:
+            raise ValueError("certificate environment differs from committed run environment")
+        ops.append(AddEdge(
+            "CERTIFICATE_ENVIRONMENT", certificate_id, environment_id,
+            f"{certificate_id}-environment",
+        ))
+
     for obstruction in result.get("obstructions", []):
         obstruction_id = obstruction["obstruction_id"]
         if view.node(obstruction_id) is not None:
@@ -275,9 +305,8 @@ def formal_result_to_ops(
                 "Obstruction",
                 obstruction_id,
                 {
-                    "kind": obstruction["kind"],
-                    "description": obstruction.get("description", ""),
-                    "actor": actor,
+                    **{key: value for key, value in obstruction.items() if key != "obstruction_id"},
+                    "description": obstruction.get("description", ""), "actor": actor,
                 },
             )
         )
@@ -300,6 +329,23 @@ def formal_result_to_ops(
             )
 
     return ops
+
+
+def _validate_existing_tactic(edge, existing, view):
+    """A repeated backend ID must describe exactly the committed AND branch."""
+    if existing.label != "TacticApplication":
+        raise ValueError("formal result reused a non-tactic identity")
+    tactic_id = edge["tactic_id"]
+    for key in ("tactic_label", "tactic_args", "executor_result", "subgoal_count",
+                "diagnostic_artifact", "model_provenance"):
+        if key in edge and existing.fields.get(key) != edge[key]:
+            raise ValueError(f"formal result changed existing tactic {key}")
+    sources = {item.src_id for item in view.edges_to(tactic_id, "HAS_TACTIC")}
+    children = view.edges_from(tactic_id, "FORMAL_REQUIRES")
+    expected = {(index, child) for index, child in enumerate(edge["produced_goal_ids"])}
+    actual = {(item.fields.get("child_index"), item.dst_id) for item in children}
+    if sources != {edge["source_state_id"]} or len(children) != len(expected) or actual != expected:
+        raise ValueError("formal result changed existing tactic source or mandatory children")
 
 
 def critic_result_to_ops(
@@ -335,23 +381,55 @@ def research_result_to_ops(
     result: Mapping[str, Any], *, proof_id: str, view: ReadView,
     leased_move_id: str | None = None,
 ) -> list[Any]:
-    """An explorer outcome: a queued ResearchMove under a parent state."""
+    """Complete one investigation and queue a successor under the same state.
+
+    This small contract supports one research alternative, not a mathematical
+    decomposition. Reject richer results rather than silently dropping goals.
+    Model output cannot select IDs or change the executed move's scope.
+    """
+    allowed = {"parent_state_id", "detail", "move_id", "context_digest", "proof_id",
+               "base_revision", "lease_id", "fencing_token"}
+    if unknown := set(result) - allowed:
+        raise ValueError(f"unsupported research result fields: {sorted(unknown)}")
     parent_state_id = result["parent_state_id"]
+    detail = result.get("detail")
+    if not isinstance(detail, str) or not detail.strip():
+        raise ValueError("research result detail must be a non-empty string")
+    ops: list[Any] = []
+    inherited: dict[str, Any] = {}
+    targets: set[str] = set()
     if leased_move_id is not None:
         parents = {edge.src_id for edge in view.edges_to(leased_move_id, "PROPOSES")}
         if parents != {parent_state_id}:
             raise ValueError("research result must target the leased move's unique parent")
+        move = view.node(leased_move_id)
+        if move is None or move.label != "ResearchMove":
+            raise ValueError("leased research move is not committed")
+        status = move.fields.get("status")
+        if status not in {"queued", "open", "leased"}:
+            raise ValueError("leased research move is no longer executable")
+        if status == "queued":
+            ops.append(SetField("ResearchMove", leased_move_id, "status", "open", prior=status))
+            status = "open"
+        ops.append(SetField("ResearchMove", leased_move_id, "status", "closed", prior=status))
+        if "required_claim_ids" in move.fields:
+            inherited["required_claim_ids"] = move.fields["required_claim_ids"]
+        targets = {edge.dst_id for edge in view.edges_from(leased_move_id, "MOVE_TARGETS")}
     serial = _next_serial(view, "rm", proof_id)
-    move_id = result.get("move_id") or f"{proof_id}/rm-{serial}"
-    detail = result.get("detail", "")
-    return [
+    move_id = f"{proof_id}/rm-{serial}"
+    if "move_id" in result and result["move_id"] != move_id:
+        raise ValueError("research successor move_id must match the host-allocated identity")
+    ops.extend([
         UpsertNode(
             "ResearchMove",
             move_id,
-            {"status": "queued", "detail": detail},
+            {"status": "queued", "detail": detail, **inherited},
         ),
         AddEdge("PROPOSES", parent_state_id, move_id, f"{move_id}-proposed"),
-    ]
+    ])
+    for index, target in enumerate(sorted(targets)):
+        ops.append(AddEdge("MOVE_TARGETS", move_id, target, f"{move_id}-target-{index}"))
+    return ops
 
 
 # -- helpers --------------------------------------------------------------------
