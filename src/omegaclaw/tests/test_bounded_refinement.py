@@ -304,3 +304,119 @@ def test_known_lemma_usage_refusal_survives_restart_before_settlement(bounded_ca
         assert restored.bounded.ledger.owner(proof) is None
         assert result['lemma_use_audit_artifact'] in restored._artifact_pointers(proof)
     finally:restored.close()
+
+
+@pytest.mark.parametrize('boundary', ['received', 'rejected', 'before-settle', 'settled', 'selected', 'finished'])
+def test_rejected_research_recovers_without_spending_another_slot_or_holding_the_proof(bounded_case,monkeypatch,boundary):
+    from omegaclaw.research_runtime import ResearchWorkflow
+    from omegaclaw.research_receipts import REJECTION_CODE, verified_local_settlement
+    from omegaclaw.service import OperationService
+    from omegaclaw.tests.test_response_durability import invalid_reply
+    service,proof,llm,backend,request=bounded_case
+    raw=json.dumps(invalid_reply());llm.responses[2]=raw
+    save,settle,update,finish=ResearchWorkflow._save,BoundedLedger.settle,BoundedLedger.update,BoundedLedger.finish
+    fired=[]
+    def stop():
+        if not fired:
+            fired.append(True);raise SystemExit('controlled rejection checkpoint interruption')
+    def saved(workflow,operation,state):
+        save(workflow,operation,state)
+        if (boundary,state.get('phase')) in {('received','response-received'),('rejected','response-rejected')}:stop()
+    def settled(ledger,task,name,*args):
+        if boundary=='before-settle' and name=='research':stop()
+        value=settle(ledger,task,name,*args)
+        if boundary=='settled' and name=='research':stop()
+        return value
+    def updated(ledger,task,**patch):
+        value=update(ledger,task,**patch)
+        if boundary=='selected' and patch.get('phase')=='select':stop()
+        return value
+    def finished(ledger,task,outcome):
+        value=finish(ledger,task,outcome)
+        if boundary=='finished':stop()
+        return value
+    with monkeypatch.context() as patch:
+        patch.setattr(ResearchWorkflow,'_save',saved);patch.setattr(BoundedLedger,'settle',settled)
+        patch.setattr(BoundedLedger,'update',updated);patch.setattr(BoundedLedger,'finish',finished)
+        with pytest.raises(SystemExit):run(bounded_case)
+    assert fired and len(llm.history)==3 and backend.replays==0
+    task=service.jobs.conn.execute("SELECT operation_id FROM operations WHERE operation='bounded-refine'").fetchone()[0]
+    formal,intake,root=service.formal.config,service.intake.config,service.root
+    service.close()
+    restored=OperationService(root,formal_config=formal,intake_config=intake)
+    try:
+        result=run((restored,proof,llm,backend,request))
+        assert result['reason']==REJECTION_CODE and result['lifecycle']=='failed' and not result['formal_verified']
+        assert result['cycles_used']==1 and result['research_used']==1 and result['candidate_attempts']==0
+        assert result['bounded_usage']=={'search':1,'replay':0}
+        assert len(llm.history)==3 and backend.replays==0
+        assert verified_local_settlement(restored,task,result) is not None
+        assert restored.bounded.ledger.owner(proof) is None
+        assert not restored.jobs.conn.execute("SELECT 1 FROM bounded_steps WHERE status!='settled'").fetchone()
+        child=restored.bounded.ledger.step(task,'research')['child']
+        assert restored.jobs.research_state(child)['response_receipt']['raw_text']==raw
+        assert not restored.view.list_nodes(proof,'SpeculativeHypothesis')
+        assert restored.store.verify_chain(proof)==restored.store.head(proof)[0]
+        assert run((restored,proof,llm,backend,request))==result
+    finally:restored.close()
+
+
+def test_lost_research_reply_keeps_the_bounded_owner_and_never_calls_again(bounded_case,monkeypatch):
+    from omegaclaw.contracts import ContractError
+    service,proof,llm,backend,request=bounded_case
+    original=llm.generate
+    def lose(*args):
+        result=original(*args)
+        if len(llm.history)==3:raise OSError('research reply lost after provider execution')
+        return result
+    monkeypatch.setattr(llm,'generate',lose)
+    with pytest.raises(ContractError,match='delivery requires reconciliation'):run(bounded_case)
+    task=service.bounded.ledger.owner(proof)
+    assert task and service.bounded.ledger.step(task,'research')['status']=='reserved'
+    with pytest.raises(ContractError,match='delivery is uncertain'):run(bounded_case)
+    assert len(llm.history)==3 and backend.replays==0 and service.bounded.ledger.owner(proof)==task
+
+
+def test_managed_rejected_research_reports_settlement_and_allows_a_followup_task(bounded_case,tmp_path):
+    import time
+    from omegaclaw.tests.test_formal_v2_receiver import checked_receiver
+    from omegaclaw.frameworks.omega import OmegaAdapter
+    from omegaclaw.research_receipts import REJECTION_CODE
+    from omegaclaw.tests.test_response_durability import invalid_reply
+    from persistent_atp_client.adapters.local import LocalReceiverAdapter
+    from omegaclaw.tests.test_task_workflow import SPEC
+    service,proof,llm,backend,request=bounded_case
+    llm.responses[2]=invalid_reply()
+    receiver=checked_receiver(service)
+    adapter=OmegaAdapter(LocalReceiverAdapter(receiver),workspace='reference',cache_path=tmp_path/'omega.json')
+    def report(identity):
+        until=time.monotonic()+30
+        while time.monotonic()<until:
+            adapter.tasks.tick(identity)
+            task=adapter.state.snapshot()['tasks'][identity]
+            if task['phase']=='delivery':return json.loads(task['delivery']['text'].split('\n',1)[1])
+            time.sleep(.02)
+        pytest.fail(str(task))
+    try:
+        ref=request['arguments']['expected_theorem_hash']
+        adapter.client.put_artifact(service.artifacts.get(ref),workspace_id='reference',
+            media_type='application/json',expected_hash=ref)
+        identity=adapter.tasks.accept('native-channel','rejected-research',{'spec':SPEC,'proof_id':proof,
+            'expected_revision':int(request['arguments']['expected_revision']),'expected_theorem_hash':ref,
+            'max_cycles':2,'max_research':1,'timeout_seconds':120,'refinement_policy':'bounded-v1',
+            'refinement_budget':json.loads(request['arguments']['policy'])})
+        result=report(identity)
+        assert result['reason']==REJECTION_CODE and not result['formal_verified']
+        assert not result['execution_may_continue'] and result['cycle']['execution_settled'] is True
+        assert result['cycle']['settlement_evidence']['execution_settled'] is True
+        assert result['cycles_used']==1 and result['research_used']==1
+        assert service.bounded.ledger.owner(proof) is None
+        calls=len(llm.history)
+        adapter.close()
+        adapter=OmegaAdapter(LocalReceiverAdapter(receiver),workspace='reference',cache_path=tmp_path/'omega.json')
+        followup=adapter.tasks.accept('native-channel','followup',{'spec':SPEC,'proof_id':proof,
+            'expected_revision':service.store.head(proof)[0],'expected_theorem_hash':ref,
+            'max_cycles':0,'max_research':0,'timeout_seconds':120})
+        assert not report(followup)['execution_may_continue']
+        assert len(llm.history)==calls==3 and backend.replays==0
+    finally:adapter.close();receiver.close()

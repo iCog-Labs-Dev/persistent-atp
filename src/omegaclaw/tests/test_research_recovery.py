@@ -174,6 +174,8 @@ def test_saved_response_survives_restart_without_duplicate_generation(research, 
 def test_legacy_saved_result_preserves_recorded_provider(research, monkeypatch):
     saved = interrupt_before_commit(research, monkeypatch)
     saved.pop("provider")  # Operations prepared before provider pinning existed.
+    for key in ('response_receipt', 'response_receipt_version', 'generation_started'):
+        saved.pop(key, None)  # Such records also predate raw-response receipts.
     research.service.jobs.save_research(research.operation_id, saved)
     research.restart(provider="replacement-provider")
     assert research.run()["result_artifact"] == saved["result_artifact"]

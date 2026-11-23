@@ -7,6 +7,7 @@ configured profile. Authorization remains scoped to one trusted workspace.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 from datetime import datetime, timezone
 import json
 import sqlite3
@@ -34,6 +35,7 @@ from mathproof.scheduler import GlobalScheduler
 from artifacts.errors import ArtifactIntegrityError
 
 from .service import OperationService
+from .research_receipts import verified_local_settlement, public_settlement
 
 MAX_RECONCILIATION_JOBS = 32
 READINESS_TTL_SECONDS = 5
@@ -507,6 +509,20 @@ class ReferenceReceiver:
         # provider failure can leave remote search/replay activity unresolved.
         settled = (True if read_only or lifecycle in {'succeeded', 'cancelled'} and not unsettled
                    else None if lifecycle in TERMINAL_LIFECYCLES else False)
+        evidence = None
+        if lifecycle == 'failed' and isinstance(request.action, (LemmaBridge, BoundedRefine)):
+            with self._service_lock:
+                job = self.service.jobs.conn.execute('SELECT * FROM operations WHERE request_id=? AND workspace=?',
+                    (request.request_id, request.workspace_id)).fetchone()
+                expected = json.dumps(self._legacy_request(request), sort_keys=True, separators=(',', ':')).encode()
+                if job and job['body_hash'] == hashlib.sha256(expected).hexdigest():
+                    evidence = verified_local_settlement(self.service, job['operation_id'], outcome)
+        outcome = dict(outcome)
+        outcome.pop('settlement_evidence', None)
+        if evidence is not None:
+            settled = True
+            outcome['settlement_evidence'] = public_settlement(request,
+                OperationRef(self.workspace_id, operation_id), evidence)
         outcome = {**outcome, 'execution_settled': settled}
         pointers = []
         if isinstance(outcome, dict):

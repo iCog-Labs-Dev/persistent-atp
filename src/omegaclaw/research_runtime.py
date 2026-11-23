@@ -16,10 +16,14 @@ from commit_gate.ops import UpsertNode
 from commit_gate.proposal import Proposal
 from commit_gate.store import LeaseCandidate
 from commit_gate.vocab import WorkerClass
-from mathproof.schemas import validate as validate_schema
+from mathproof.schemas import validate as validate_schema, validator_for
+from alignment.llm_client import extract_json_from_text
 
 from .contracts import ContractError
 from .candidates import formalization_spec
+from .research_receipts import (
+    REJECTION_CODE, ResearchResponseRejected, response_receipt, received_text, rejection_outcome,
+)
 
 __all__ = ["ResearchWorkflow"]
 
@@ -51,6 +55,27 @@ class ResearchWorkflow:
     def _save(self, operation_id: str, state: dict) -> None:
         with self.service.lock:
             self.service.jobs.save_research(operation_id, state)
+
+    def _reject(self, operation, state, stage, diagnostics):
+        state['response_rejection'] = {'code': REJECTION_CODE, 'stage': stage,
+            'diagnostics': diagnostics, 'receipt_hash': content_hash(state['response_receipt'])}
+        state['phase'] = 'response-rejected'
+        self._save(operation, state)
+        with self.service.lock:
+            raise ResearchResponseRejected(rejection_outcome(self.service, operation))
+
+    @staticmethod
+    def _diagnostics(response, error):
+        def leaves(item):
+            if item.context:
+                return [leaf for child in item.context for leaf in leaves(child)]
+            if item.validator == 'type' and item.validator_value == 'null':
+                return []  # The other branch explains an invalid mathematical specification.
+            path = '/'.join(str(part) for part in item.absolute_path) or '/'
+            reason = ('expected ' + json.dumps(item.validator_value) if item.validator == 'type' else item.message)
+            return [(path + ': ' + reason)[:512]]
+        messages = [message for item in validator_for('lemma-bridge-result').iter_errors(response) for message in leaves(item)]
+        return list(dict.fromkeys(messages))[:8] or [str(error)[:512]]
 
     def _context(self, proof_id: str, obstruction_id: str) -> dict[str, Any]:
         service = self.service
@@ -278,6 +303,18 @@ class ResearchWorkflow:
                         or saved_identity.get("obstruction_id") != obstruction_id
                         or state.get("identity_digest") != content_hash(saved_identity)):
                     raise ContractError("saved research identity differs from the requested obstruction")
+                if ('response_receipt' in state or 'response_receipt_version' in state) and state.get('response_receipt_version') != 1:
+                    raise ContractError('unsupported saved research response receipt version')
+                if 'response_rejection' in state:
+                    outcome = rejection_outcome(service, operation_id)
+                    if state.get('lease'):
+                        lease = state['lease']
+                        service.store.release_lease(proof_id, lease['lease_id'], fencing_token=lease['fencing_token'])
+                    raise ResearchResponseRejected(outcome)
+                if state.get('response_receipt_version') == 1 and 'response' in state:
+                    raw = received_text(service, operation_id, state)
+                    if extract_json_from_text(raw).get('candidates') != state['response']:
+                        raise ContractError('saved research candidates differ from the received model content')
                 if "result_artifact" in state or "hypothesis_ids" in state:
                     outcome = self._reconcile(proof_id, obstruction_id, operation_id, state)
                     if outcome is not None:
@@ -297,7 +334,7 @@ class ResearchWorkflow:
                     raise ContractError("research inputs changed; start a new operation against the current obstruction")
             else:
                 state = {"phase": "prepared", "identity": identity, "identity_digest": identity_digest,
-                         "provider": self.config.provider}
+                         "provider": self.config.provider, 'response_receipt_version': 1}
 
             active_leases = service.store.active_leases(proof_id)
             current_lease = state.get("lease")
@@ -331,22 +368,35 @@ class ResearchWorkflow:
             if cancelled():
                 return {'proof_id':proof_id,'lifecycle':'cancelled'}
             if "response" not in state:
-                if state.get("provider", self.config.provider) != self.config.provider:
-                    raise ContractError("research provider changed before generation; reconcile the saved operation")
-                try:
-                    from .bounded_ledger import BoundedLedger,BoundedBlocked
+                if 'response_receipt' not in state:
+                    if state.get("provider", self.config.provider) != self.config.provider:
+                        raise ContractError("research provider changed before generation; reconcile the saved operation")
+                    if (state.get('response_receipt_version') != 1 or state.get('generation_started')
+                            or state.get('bounded_generation_started')):
+                        raise ContractError('research response delivery is uncertain; retain the original operation')
+                    state['generation_started'] = True
+                    from .bounded_ledger import BoundedLedger
                     if BoundedLedger(service.jobs).child_owner(operation_id):
-                        if state.get('bounded_generation_started'):
-                            raise BoundedBlocked('research response delivery is uncertain; retain the original bounded step')
-                        state['bounded_generation_started']=True;self._save(operation_id,state)
-                    llm = self._llm_factory()
-                    response = llm.generate_json(
-                        _SYSTEM_PROMPT,
-                        _USER_PROMPT + context["packet_text"],
-                    )
-                except Exception as exc:
-                    raise ContractError(f"research provider failed: {type(exc).__name__}: {exc}") from exc
-                candidates = self._validate_response(response)
+                        state['bounded_generation_started'] = True
+                    self._save(operation_id, state)  # BEFORE model I/O.
+                    try:
+                        raw = self._llm_factory().generate(_SYSTEM_PROMPT, _USER_PROMPT + context['packet_text'])
+                    except Exception as exc:
+                        raise ContractError('research provider failed; response delivery requires reconciliation') from exc
+                    with service.lock:
+                        state['response_receipt'] = response_receipt(service, operation_id, state, raw)
+                        state['phase'] = 'response-received'
+                        self._save(operation_id, state)  # BEFORE parsing or schema validation.
+                with service.lock:
+                    raw = received_text(service, operation_id, state)
+                try:
+                    response = extract_json_from_text(raw)
+                except ValueError:
+                    self._reject(operation_id, state, 'json', ['model content is not a valid JSON object'])
+                try:
+                    candidates = self._validate_response(response)
+                except (ContractError, ValueError) as error:
+                    self._reject(operation_id, state, 'schema', self._diagnostics(response, error))
                 state["response"] = candidates
                 state["phase"] = "candidate-saved"
                 self._save(operation_id, state)

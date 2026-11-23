@@ -498,6 +498,17 @@ A failed operation or a legacy response without settlement evidence cannot
 establish that remote work stopped. A validated reconciliation receipt can
 establish settlement while preserving the original failure and mathematical
 status. Uncertain failures do not trigger a further research operation.
+
+Research replies are saved in the operational SQLite ledger before JSON and
+candidate validation, with their content hash, provider, request and context
+bindings. A received reply rejected by either check returns
+`RESEARCH_RESPONSE_REJECTED`: the operation remains failed, with receiver-bound
+`settlement_evidence` and `execution_settled: true`. Its research slot stays
+spent. Recovery validates the saved receipt without another model call, and
+bounded proof ownership is released after every child step settles. Raw model
+content stays in the operational ledger; public reports include validation
+diagnostics and receipt hashes. A lost reply, failed receipt write, or missing
+native replay receipt still requires reconciliation and retains its reservation.
 An uncertain creation with a consistent receiver-returned proof ID retains that
 ID and collects status, audit and export within the original finalization
 window. It starts no cycle or replacement creation. Proof IDs must agree with

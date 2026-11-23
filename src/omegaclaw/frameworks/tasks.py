@@ -18,6 +18,7 @@ from persistent_atp_client.codecs import to_dict
 from persistent_atp_client.errors import ClientError, ReceiverProtocolError, StalePrecondition
 
 from ..specification import parse_json, validate_spec
+from ..research_receipts import PUBLIC_FORMAT, REJECTION_CODE
 
 
 READ_ONLY_KINDS = frozenset({'proof-status', 'proof-audit', 'proof-export'})
@@ -552,6 +553,21 @@ class TaskWorkflow:
                 pass  # An unavailable/invalid receipt never authorizes new work.
         if result.get('execution_settled') is False:
             return False
+        evidence = result.get('settlement_evidence')
+        ref = snapshot.get('ref') if isinstance(snapshot, dict) else snapshot.ref.to_dict()
+        request_id = snapshot.get('request_id') if isinstance(snapshot, dict) else snapshot.request_id
+        proof_id = snapshot.get('proof_id') if isinstance(snapshot, dict) else snapshot.proof_id
+        if (lifecycle == 'failed' and result.get('error_code') == REJECTION_CODE
+                and result.get('execution_settled') is True and isinstance(evidence, dict)
+                and evidence.get('format') == PUBLIC_FORMAT and evidence.get('execution_settled') is True
+                and evidence.get('error_code') == REJECTION_CODE and evidence.get('operation_ref') == ref
+                and evidence.get('request_id') == request_id and evidence.get('proof_id') == proof_id
+                and all(isinstance(evidence.get(key), str) and len(evidence[key]) == 71
+                    and evidence[key].startswith('sha256:')
+                    and all(char in '0123456789abcdef' for char in evidence[key][7:])
+                    for key in ('request_fingerprint', 'service_receipt_hash'))
+                and (intent is None or evidence['request_fingerprint'] == intent.get('fingerprint'))):
+            return True
         code = result.get('error_code')
         if (lifecycle != 'failed' and not (isinstance(code, str) and code.endswith('RECONCILIATION_REQUIRED'))
                 and result.get('execution_settled') is True):
@@ -612,7 +628,7 @@ class TaskWorkflow:
                 "budget", 'summary', 'run_id', 'claim_id', 'execution_settled', 'execution_reconciliation',
                 'lemma_use_audit_artifact', 'refinement_artifact', 'previous_declaration_id', 'declaration_id',
                 'bounded_audit_artifact','bounded_usage','cycles_used','research_used','candidate_attempts',
-                'selected_hypothesis_id','reason') if key in value}
+                'selected_hypothesis_id','reason','settlement_evidence','validation_errors') if key in value}
             fields["rendering_incomplete"] = set(value) - set(fields) != set()
             for key, item in list(fields.items()):
                 if len(json.dumps(item, ensure_ascii=False).encode()) > 2048:

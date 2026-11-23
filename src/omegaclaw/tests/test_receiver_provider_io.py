@@ -169,7 +169,7 @@ def test_slow_research_failure_releases_locks_without_committing_candidates(rese
     if failure == "provider-error":
         def fail(*args, **kwargs):
             raise RuntimeError("controlled provider error")
-        monkeypatch.setattr(llm.inner, "generate_json", fail)
+        monkeypatch.setattr(llm.inner, "generate", fail)
     raw = {"schema_version": 1, "request_id": "failing-research", "workspace": "reference",
         "operation": "lemma-bridge", "arguments": {"proof": "p1", "obstruction": "p1/obs-1"}}
     with ThreadPoolExecutor(max_workers=1) as workers:
