@@ -354,6 +354,34 @@ replay receipt requires reconciliation before further mathematical execution.
 The final report includes usage and a committed `bounded_audit_artifact` with
 child identities, selection evidence and budget accounting.
 
+To exercise the original logarithm task through the live managed WebSocket path,
+provision an isolated production receiver configuration, PostgreSQL, native MORK,
+a running real formal provider and its matching Mathlib audit profile. Export the
+provider credentials and the normal `PERSISTENT_ATP_FORMAL_*` and intake settings,
+then run from a clean, committed checkout:
+
+```bash
+PYTHONPATH=src:.:packages/persistent-atp-client/src scripts/with-mork.sh .venv/bin/python \
+  -m omegaclaw.refinement_probe run \
+  --receiver-config /absolute/isolated-receiver.json \
+  --profile /absolute/mathlib-audit-profile.json \
+  --omega-source /absolute/pinned-Omega-checkout \
+  --output .runs/omega-live-mathlib
+```
+
+The probe archives committed source, enables bounded Mathlib reuse, and submits
+one live task without prepared candidates, proofs or model replacements. It
+restarts Omega during the original bounded operation while the receiver and
+provider continue, then checks recovery in a fresh receiver process. This tests
+coordinator recovery, not native search frontier restoration. Its JSON report
+separates `direct-proof`, `verified-refinement` and `completed-unverified`, checks
+every verified claim's alignment and independent replay, and requires a bound
+native usage audit for the selected lemma. Exit status 0 means the operational
+checks passed with settled execution; mathematical success is a separate report
+field. Status 2 retains unknown settlement, and status 1 reports a failed check.
+The run directory contains source provenance, budgets, task caches, operation
+records and proof artifacts. Existing `docs/` files are not part of the run.
+
 Task intake is persisted before the channel consumes the message. The server
 must preserve its URL/session namespace and monotonically increasing `seq`
 values across reconnects and restarts. The channel credential fingerprint also
