@@ -18,7 +18,7 @@ from persistent_atp_client.codecs import to_dict
 from persistent_atp_client.errors import ClientError, ReceiverProtocolError, StalePrecondition
 
 from ..specification import parse_json, validate_spec
-from ..research_receipts import PUBLIC_FORMAT, REJECTION_CODE
+from .settlement import PUBLIC_FORMAT, REJECTION_CODE
 
 
 READ_ONLY_KINDS = frozenset({'proof-status', 'proof-audit', 'proof-export'})

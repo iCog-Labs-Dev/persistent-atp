@@ -6,12 +6,11 @@ import json
 from commit_gate.canon import content_hash
 
 from .contracts import ContractError
+from .frameworks.settlement import PUBLIC_FORMAT, REJECTION_CODE
 
-REJECTION_CODE = 'RESEARCH_RESPONSE_REJECTED'
 RESPONSE_FORMAT = 'persistent-atp-research-response-v1'
 LOCAL_FORMAT = 'persistent-atp-research-rejection-v1'
 BOUNDED_FORMAT = 'persistent-atp-bounded-local-settlement-v1'
-PUBLIC_FORMAT = 'persistent-atp-local-settlement-v1'
 
 
 class ResearchResponseRejected(ContractError):

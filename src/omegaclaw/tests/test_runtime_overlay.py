@@ -3,10 +3,12 @@ import hashlib
 import os
 from pathlib import Path
 import shutil
+import subprocess
+import sys
 
 import pytest
 
-from omegaclaw.installer import install
+from omegaclaw.installer import bundle_runtime, install
 from omegaclaw.runtime import DEFAULT_OMEGA_ROOT, seal_runtime, verify_manifest
 from omegaclaw.runtime_overlay import original_bytes, patched_bytes
 
@@ -61,3 +63,25 @@ def test_installer_upgrades_previous_loop_overlay_and_remains_idempotent(omega_s
     install(derived)
     assert (derived / 'src/loop.metta').read_bytes() == current
     verify_manifest(derived)
+
+
+def test_bundled_task_adapter_starts_without_receiver_packages(omega_source,tmp_path):
+    derived=tmp_path/'Omega'
+    shutil.copytree(omega_source,derived,ignore=shutil.ignore_patterns('__pycache__','*.pyc'))
+    install(derived)
+    context=tmp_path/'image'
+    bundle_runtime(derived,context,'omega@sha256:'+'a'*64)
+    plugin=context/'omega/plugins/persistent_atp'
+    # Isolated Python ignores PYTHONPATH and site packages. Only the sealed
+    # agent-side bundle can satisfy these imports, as in a deployed image.
+    code='''import pathlib,sys
+sys.path.insert(0,sys.argv[1])
+from omegaclaw.frameworks.omega import OmegaAdapter
+adapter=OmegaAdapter(object(),workspace='reference')
+assert adapter.tasks is not None
+assert pathlib.Path(sys.modules['omegaclaw.frameworks.tasks'].__file__).is_relative_to(sys.argv[1])
+assert not any(name.startswith(('commit_gate','omegaclaw.service','omegaclaw.research_receipts')) for name in sys.modules)
+'''
+    result=subprocess.run([sys.executable,'-I','-S','-c',code,str(plugin)],
+        cwd=tmp_path,capture_output=True,text=True,timeout=20)
+    assert result.returncode==0,result.stdout+result.stderr
