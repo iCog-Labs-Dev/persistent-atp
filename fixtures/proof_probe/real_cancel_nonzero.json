@@ -1,0 +1,9 @@
+{
+  "theorem": "For all real numbers a, b and c, if c is nonzero and a * c = b * c, then a = b.",
+  "definitions": {"*": "Real-number multiplication.", "nonzero": "Not equal to zero."},
+  "assumptions": [],
+  "quantifier_domains": {"a": "Real", "b": "Real", "c": "Real"},
+  "allowed_background": ["Mathlib real field theory."],
+  "targets": ["For all real numbers a, b and c, if c is nonzero and a * c = b * c, then a = b."],
+  "verification_policy": {"independent_lean_replay": true}
+}

@@ -1,0 +1,9 @@
+{
+  "theorem": "The proposition False holds.",
+  "definitions": {"False": "The proposition with no constructors."},
+  "assumptions": [],
+  "quantifier_domains": {},
+  "allowed_background": ["Lean propositional logic without additional axioms."],
+  "targets": ["The proposition False holds."],
+  "verification_policy": {"independent_lean_replay": true}
+}

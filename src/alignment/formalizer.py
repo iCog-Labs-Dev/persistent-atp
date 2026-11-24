@@ -30,13 +30,15 @@ __all__ = [
 
 FORMALIZER_SYSTEM_PROMPT = """You translate an informal mathematical claim into a Lean 4 proposition.
 Return exactly one JSON object with fields lean_name, lean_type, module_path,
-universe_level, and notes. Use null for module_path or universe_level when
+universe_level, and notes. lean_name must be a nonempty, simple Lean declaration
+identifier; you may choose this administrative identifier. Use null for module_path or universe_level when
 unknown. lean_type is the proposition only; do not provide a
 proof, tactic script, sorry, axiom, theorem body, or claim that Lean accepted
 it. Preserve the claim's quantifiers, domains, assumptions, and strength. Use
-only names and assumptions present in the supplied context. If the claim is
+only mathematical names and assumptions present in the supplied context. If the claim is
 ambiguous or the context is insufficient, set lean_type to an empty string and
 explain the issue in notes. Do not invent missing assumptions.
+Choose lean_name distinct from any supplied verified_premises declaration names.
 """
 
 _LEAN_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_'.]*$")
@@ -218,4 +220,6 @@ def _optional_text(value: object, field: str) -> str | None:
 
 def _draft_edge_id(declaration_id: str, claim_id: str) -> str:
     seed = f"drafts-claim\0{declaration_id}\0{claim_id}".encode("utf-8")
-    return "sha256:" + hashlib.sha256(seed).hexdigest()
+    # Graph edges belong to their proof namespace. A bare content address is
+    # stored under a different proof by native MORK and disappears from reads.
+    return declaration_id.split('/', 1)[0] + '/drafts-' + hashlib.sha256(seed).hexdigest()

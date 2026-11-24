@@ -1,0 +1,9 @@
+{
+  "theorem": "For every proposition P, P implies P.",
+  "definitions": {"implies": "Logical implication."},
+  "assumptions": [],
+  "quantifier_domains": {"P": "Prop"},
+  "allowed_background": ["Lean propositional logic."],
+  "targets": ["For every proposition P, P implies P."],
+  "verification_policy": {"independent_lean_replay": true}
+}

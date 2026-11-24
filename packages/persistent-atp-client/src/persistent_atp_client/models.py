@@ -7,8 +7,8 @@ import re
 from typing import Any, ClassVar, TypeAlias
 
 
-def _identifier(value: str, field_name: str) -> None:
-    if not isinstance(value, str) or not 1 <= len(value) <= 128 or any(ord(c) < 32 for c in value):
+def _identifier(value: str, field_name: str, *, max_length: int = 128) -> None:
+    if not isinstance(value, str) or not 1 <= len(value) <= max_length or any(ord(c) < 32 for c in value):
         raise ValueError(f"{field_name} must be a bounded nonempty identifier")
 
 
@@ -63,6 +63,45 @@ class Preconditions:
                 _hash(value, name)
         if self.expected_revision is not None and (type(self.expected_revision) is not int or self.expected_revision < 0):
             raise ValueError("expected_revision must be nonnegative")
+
+
+@dataclass(frozen=True, slots=True)
+class RefinementPolicy:
+    """Explicit phase ceilings and cumulative allowances for one bounded loop."""
+
+    initial: Budget
+    candidate: Budget
+    parent: Budget
+    replay: Budget
+    total_search_steps: int
+    total_replay_steps: int
+    max_parent_attempts: int = 2
+    max_research: int = 1
+
+    def __post_init__(self):
+        for name in ('initial','candidate','parent','replay'):
+            if not isinstance(getattr(self,name), Budget):
+                raise TypeError('phase ceilings must be Budget values')
+        for name in ('total_search_steps','total_replay_steps'):
+            value=getattr(self,name)
+            if type(value) is not int or not 1 <= value <= 3_000_000:
+                raise ValueError('cumulative allowances must be within 1..3000000')
+        if type(self.max_parent_attempts) is not int or not 1 <= self.max_parent_attempts <= 2:
+            raise ValueError('bounded refinement supports one or two parent attempts')
+        if type(self.max_research) is not int or self.max_research not in {0,1}:
+            raise ValueError('bounded refinement supports at most one research generation')
+
+
+def refinement_policy_from_dict(raw):
+    from dataclasses import fields
+    if not isinstance(raw,dict) or set(raw)!={field.name for field in fields(RefinementPolicy)}:
+        raise ValueError('invalid refinement policy fields')
+    values=dict(raw)
+    for name in ('initial','candidate','parent','replay'):
+        if not isinstance(values[name],dict) or set(values[name])!={'max_steps','wall_clock_ms'}:
+            raise ValueError('invalid phase budget')
+        values[name]=Budget(**values[name])
+    return RefinementPolicy(**values)
 
 
 @dataclass(frozen=True, slots=True)
@@ -276,11 +315,79 @@ class LemmaBridge:
         _identifier(self.obstruction_id, "obstruction_id")
 
 
+@dataclass(frozen=True, slots=True)
+class HypothesisFormalize:
+    """Explicitly admit one speculative hypothesis for formalization."""
+
+    kind: ClassVar[str] = "hypothesis-formalize"
+    proof_id: str
+    hypothesis_id: str
+
+    def __post_init__(self):
+        _identifier(self.proof_id, "proof_id")
+        _identifier(self.hypothesis_id, "hypothesis_id")
+
+
+@dataclass(frozen=True, slots=True)
+class HypothesisRevise:
+    """Explicit specification for a new attempt; prior claims remain immutable."""
+
+    kind: ClassVar[str] = "hypothesis-revise"
+    proof_id: str
+    hypothesis_id: str
+    spec_artifact: ArtifactRef
+    previous_claim_id: str | None = None
+
+    def __post_init__(self):
+        _identifier(self.proof_id, "proof_id")
+        _identifier(self.hypothesis_id, "hypothesis_id")
+        if not isinstance(self.spec_artifact, ArtifactRef):
+            raise TypeError("spec_artifact must be ArtifactRef")
+        if self.previous_claim_id is not None:
+            _identifier(self.previous_claim_id, "previous_claim_id")
+
+
+@dataclass(frozen=True, slots=True)
+class ParentRefine:
+    """A new attempt at the literal parent using one already verified lemma."""
+
+    kind: ClassVar[str] = "parent-refine"
+    proof_id: str
+    previous_declaration_id: str
+    lemma_claim_id: str
+    budget: Budget
+
+    def __post_init__(self):
+        for name in ('proof_id', 'previous_declaration_id', 'lemma_claim_id'):
+            _identifier(getattr(self, name), name)
+        if any(not value.startswith(self.proof_id + '/') for value in
+               (self.previous_declaration_id, self.lemma_claim_id)):
+            raise ValueError('refinement inputs must belong to the parent proof')
+        if self.lemma_claim_id == self.proof_id + '/c-1':
+            raise ValueError('parent cannot be its own lemma')
+        if not isinstance(self.budget, Budget):
+            raise TypeError('budget must be Budget')
+
+
 BASE_ACTION_TYPES = {cls.kind: cls for cls in (ProofCreate, ProofCycle, ProofStatus, ProofAudit, ProofExport, FormalSearch, FormalResume, StatementAlign, LemmaBridge)}
 COORDINATION_ACTION_TYPES = {cls.kind: cls for cls in (SelectedProofCycle, QueueResearchMoves)}
-COORDINATOR_ACTION_TYPES = {QueueCoordinatorEscalations.kind: QueueCoordinatorEscalations}
-ACTION_TYPES = {**BASE_ACTION_TYPES, **COORDINATION_ACTION_TYPES, **COORDINATOR_ACTION_TYPES}
-Action: TypeAlias = ProofCreate | ProofCycle | ProofStatus | ProofAudit | ProofExport | FormalSearch | FormalResume | StatementAlign | LemmaBridge | SelectedProofCycle | QueueResearchMoves | QueueCoordinatorEscalations
+COORDINATOR_ACTION_TYPES = {cls.kind: cls for cls in (QueueCoordinatorEscalations, HypothesisFormalize, HypothesisRevise)}
+@dataclass(frozen=True, slots=True)
+class BoundedRefine:
+    kind: ClassVar[str] = 'bounded-refine'
+    proof_id: str
+    policy: RefinementPolicy
+
+    def __post_init__(self):
+        _identifier(self.proof_id,'proof_id')
+        if not isinstance(self.policy,RefinementPolicy):
+            raise TypeError('bounded refinement requires RefinementPolicy')
+
+
+REFINEMENT_ACTION_TYPES = {ParentRefine.kind: ParentRefine}
+BOUNDED_ACTION_TYPES = {BoundedRefine.kind: BoundedRefine}
+ACTION_TYPES = {**BASE_ACTION_TYPES, **COORDINATION_ACTION_TYPES, **COORDINATOR_ACTION_TYPES, **REFINEMENT_ACTION_TYPES, **BOUNDED_ACTION_TYPES}
+Action: TypeAlias = ProofCreate | ProofCycle | ProofStatus | ProofAudit | ProofExport | FormalSearch | FormalResume | StatementAlign | LemmaBridge | SelectedProofCycle | QueueResearchMoves | QueueCoordinatorEscalations | HypothesisFormalize | HypothesisRevise | ParentRefine | BoundedRefine
 
 
 def action_types_for_contract(version: str):
@@ -289,6 +396,10 @@ def action_types_for_contract(version: str):
     if version == "2.1":
         return {**BASE_ACTION_TYPES, **COORDINATION_ACTION_TYPES}
     if version == "2.2":
+        return {**BASE_ACTION_TYPES, **COORDINATION_ACTION_TYPES, **COORDINATOR_ACTION_TYPES}
+    if version == "2.3":
+        return {key:value for key,value in ACTION_TYPES.items() if key not in BOUNDED_ACTION_TYPES}
+    if version == '2.4':
         return ACTION_TYPES
     raise ValueError("unsupported contract version")
 
@@ -313,9 +424,14 @@ class ActionRequest:
         if (self.action.kind not in action_types_for_contract(self.contract_version)
                 or type(self.schema_version) is not int or self.schema_version != 1):
             raise ValueError("unsupported contract or schema version")
-        if (self.contract_version == "2.2" and isinstance(self.action, (SelectedProofCycle, QueueCoordinatorEscalations))
+        if (self.contract_version in {"2.2", "2.3", "2.4"} and isinstance(self.action,
+                (SelectedProofCycle, QueueCoordinatorEscalations, HypothesisFormalize, HypothesisRevise, ParentRefine, BoundedRefine))
                 and self.preconditions.expected_revision is None):
             raise ValueError("coordinator mutations require expected_revision")
+        if isinstance(self.action, (ParentRefine,BoundedRefine)) and self.preconditions.expected_theorem_hash is None:
+            raise ValueError('parent refinement requires expected_theorem_hash')
+        if isinstance(self.action,BoundedRefine) and self.deadline is None:
+            raise ValueError('bounded refinement requires an absolute task deadline')
         if self.deadline is not None and (not isinstance(self.deadline, datetime) or self.deadline.tzinfo is None or self.deadline.utcoffset() is None):
             raise ValueError("deadline must be an aware UTC datetime")
         if self.deadline is not None and self.deadline.utcoffset().total_seconds() != 0:
@@ -468,7 +584,9 @@ class CoordinationItem:
     def __post_init__(self):
         if self.item_type not in {"node", "edge", "frontier"}:
             raise ValueError("unknown coordination item type")
-        _identifier(self.record_id, "record_id")
+        # Graph records include composite edge IDs containing both endpoint IDs
+        # and a relation. Preserve their journal identity on coordination reads.
+        _identifier(self.record_id, "record_id", max_length=4096)
         _identifier(self.label, "label")
         if not isinstance(self.fields, dict) or not all(isinstance(key, str) for key in self.fields):
             raise ValueError("coordination fields must be a string-keyed mapping")
@@ -546,7 +664,7 @@ class CapabilitySet:
         supported = action_types_for_contract(self.contract_version)
         if not self.actions <= supported.keys():
             raise ValueError("unknown advertised action")
-        if self.contract_version != "2.2" and self.controls.intersection({"cycle-execution-revision", "atomic-coordinator-escalations"}):
+        if self.contract_version not in {"2.2", "2.3", "2.4"} and self.controls.intersection({"cycle-execution-revision", "atomic-coordinator-escalations"}):
             raise ValueError("coordinator guarantees require contract 2.2")
         if self.backend_mode not in {"real", "scripted-test", "unavailable"}:
             raise ValueError("unknown backend mode")
@@ -562,6 +680,47 @@ class CancelRequest:
         _identifier(self.request_id, "request_id")
         if self.expected_observation_version is not None and (type(self.expected_observation_version) is not int or self.expected_observation_version < 0):
             raise ValueError("expected_observation_version must be nonnegative")
+
+
+@dataclass(frozen=True, slots=True)
+class SearchReconciliationRequest:
+    """Inspect a terminal unsettled search; never start, retry or replay it."""
+
+    request_id: str
+    operation_ref: OperationRef
+    expected_observation_version: int
+
+    def __post_init__(self):
+        _identifier(self.request_id, "request_id")
+        if not isinstance(self.operation_ref, OperationRef):
+            raise TypeError("operation_ref must be OperationRef")
+        if type(self.expected_observation_version) is not int or self.expected_observation_version < 0:
+            raise ValueError("expected_observation_version must be nonnegative")
+
+
+@dataclass(frozen=True, slots=True)
+class SearchReconciliationJob:
+    request_id: str
+    operation_ref: OperationRef
+    state: str
+    version: int
+    error_code: str | None = None
+    summary: str | None = None
+
+    def __post_init__(self):
+        _identifier(self.request_id, "request_id")
+        if not isinstance(self.operation_ref, OperationRef):
+            raise TypeError("operation_ref must be OperationRef")
+        if self.state not in {"queued", "running", "succeeded", "blocked"}:
+            raise ValueError("invalid reconciliation job state")
+        if type(self.version) is not int or self.version < 0:
+            raise ValueError("version must be nonnegative")
+        if self.error_code is not None:
+            _identifier(self.error_code, "error_code")
+        if (self.state == "blocked") != (self.error_code is not None):
+            raise ValueError("only blocked jobs carry an error code")
+        if self.summary is not None and (not isinstance(self.summary, str) or len(self.summary) > 500):
+            raise ValueError("summary must be bounded text")
 
 
 @dataclass(frozen=True, slots=True)

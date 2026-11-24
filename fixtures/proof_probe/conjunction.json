@@ -1,0 +1,9 @@
+{
+  "theorem": "For every pair of propositions P and Q, P and Q imply Q and P.",
+  "definitions": {"and": "Logical conjunction.", "imply": "Logical implication."},
+  "assumptions": [],
+  "quantifier_domains": {"P": "Prop", "Q": "Prop"},
+  "allowed_background": ["Lean propositional logic."],
+  "targets": ["For every pair of propositions P and Q, P and Q imply Q and P."],
+  "verification_policy": {"independent_lean_replay": true}
+}

@@ -1,0 +1,9 @@
+{
+  "theorem": "The proposition True holds.",
+  "definitions": {"True": "The proposition with a canonical proof."},
+  "assumptions": [],
+  "quantifier_domains": {},
+  "allowed_background": ["Lean propositional logic."],
+  "targets": ["The proposition True holds."],
+  "verification_policy": {"independent_lean_replay": true}
+}

@@ -1,0 +1,134 @@
+"""Operational research receipts; none of these records establish proof truth."""
+from copy import deepcopy
+import hashlib
+import json
+
+from commit_gate.canon import content_hash
+
+from .contracts import ContractError
+from .frameworks.settlement import PUBLIC_FORMAT, REJECTION_CODE
+
+RESPONSE_FORMAT = 'persistent-atp-research-response-v1'
+LOCAL_FORMAT = 'persistent-atp-research-rejection-v1'
+BOUNDED_FORMAT = 'persistent-atp-bounded-local-settlement-v1'
+
+
+class ResearchResponseRejected(ContractError):
+    code = REJECTION_CODE
+
+    def __init__(self, outcome):
+        self.outcome = deepcopy(outcome)
+        self.public_summary = outcome['summary']
+        super().__init__(self.public_summary)
+
+
+def _job(service, operation):
+    with service.lock:
+        row = service.jobs.conn.execute('SELECT * FROM operations WHERE operation_id=?', (operation,)).fetchone()
+    if row is None or row['workspace'] != service.workspace:
+        raise ContractError('research receipt has no scoped admitted operation')
+    return row
+
+
+def response_receipt(service, operation, state, raw):
+    if (not isinstance(raw, str) or not isinstance(state.get('provider'), str)
+            or not isinstance(state.get('identity_digest'), str)):
+        raise ContractError('research receipt requires raw model text and its saved provider/context binding')
+    job = _job(service, operation)
+    if job['operation'] != 'lemma-bridge':
+        raise ContractError('research receipt belongs to another operation kind')
+    return {'format': RESPONSE_FORMAT, 'operation_id': operation,
+        'request_body_hash': 'sha256:' + job['body_hash'],
+        'identity_digest': state['identity_digest'], 'provider': state['provider'],
+        'raw_text': raw, 'raw_hash': 'sha256:' + hashlib.sha256(raw.encode('utf-8')).hexdigest()}
+
+
+def received_text(service, operation, state):
+    receipt = state.get('response_receipt')
+    if (state.get('response_receipt_version') != 1
+            or not isinstance(receipt, dict) or not isinstance(receipt.get('raw_text'), str)
+            or state.get('identity_digest') != content_hash(state.get('identity'))
+            or receipt != response_receipt(service, operation, state, receipt['raw_text'])):
+        raise ContractError('saved research response receipt differs from its admitted binding')
+    return receipt['raw_text']
+
+
+def rejection_outcome(service, operation):
+    """Validate private durable evidence before calling a refusal settled."""
+    state = service.jobs.research_state(operation)
+    received_text(service, operation, state)
+    rejection = state.get('response_rejection')
+    if (state.get('phase') != 'response-rejected' or any(key in state for key in ('response', 'result_artifact', 'hypothesis_ids'))
+            or not isinstance(rejection, dict) or set(rejection) != {'code', 'stage', 'diagnostics', 'receipt_hash'}
+            or rejection['code'] != REJECTION_CODE or rejection['stage'] not in {'json', 'schema'}
+            or not isinstance(rejection['diagnostics'], list) or not rejection['diagnostics']
+            or any(not isinstance(item, str) or not item for item in rejection['diagnostics'])
+            or rejection['receipt_hash'] != content_hash(state['response_receipt'])):
+        raise ContractError('saved research rejection has no bound received response')
+    job = _job(service, operation)
+    evidence = {'format': LOCAL_FORMAT, 'service_operation_id': operation,
+        'workspace_id': service.workspace, 'proof_id': state['identity']['proof_id'],
+        'request_body_hash': 'sha256:' + job['body_hash'], 'context_digest': state['identity_digest'],
+        'response_receipt_hash': content_hash(state['response_receipt']),
+        'rejection_hash': content_hash(rejection), 'execution_settled': True}
+    return {'proof_id': state['identity']['proof_id'], 'obstruction_id': state['identity']['obstruction_id'],
+        'phase': 'failed', 'lifecycle': 'failed', 'error_code': REJECTION_CODE, 'reason': REJECTION_CODE,
+        'summary': ('Research response rejected during ' + rejection['stage'] + ' validation: '
+            + '; '.join(rejection['diagnostics']))[:1024],
+        'validation_errors': rejection['diagnostics'], 'execution_settled': True,
+        'settlement_evidence': evidence, 'component_mode': 'llm-research'}
+
+
+def bounded_evidence(service, operation):
+    from .bounded_ledger import BoundedLedger
+    ledger = BoundedLedger(service.jobs)
+    state = ledger.state(operation)
+    step = ledger.step(operation, 'research')
+    if not state or not step or _job(service, operation)['operation'] != 'bounded-refine':
+        raise ContractError('bounded settlement has no research child')
+    rejection = rejection_outcome(service, step['child'])
+    steps = [dict(row) for row in service.jobs.conn.execute(
+        'SELECT * FROM bounded_steps WHERE task=? ORDER BY step', (operation,))]
+    if (any(row['status'] != 'settled' for row in steps)
+            or json.loads(step['outcome'] or '{}').get('settlement_evidence') != rejection['settlement_evidence']
+            or (state.get('research_result') or {}).get('settlement_evidence') != rejection['settlement_evidence']):
+        raise ContractError('bounded task still has unsettled or mismatched work')
+    return {'format': BOUNDED_FORMAT, 'service_operation_id': operation,
+        'workspace_id': service.workspace, 'proof_id': state['proof_id'],
+        'request_body_hash': 'sha256:' + _job(service, operation)['body_hash'],
+        'rejection_operation_id': step['child'], 'child_settlement_hash': content_hash(rejection['settlement_evidence']),
+        'steps_digest': content_hash(steps), 'execution_settled': True}
+
+
+def verified_local_settlement(service, operation, outcome):
+    """Only receiver-owned records, not exception names/model flags, qualify."""
+    if not isinstance(outcome, dict) or outcome.get('error_code') != REJECTION_CODE:
+        return None
+    try:
+        job = _job(service, operation)
+        if job['operation'] == 'lemma-bridge':
+            evidence = rejection_outcome(service, operation)['settlement_evidence']
+        elif job['operation'] == 'bounded-refine':
+            from .bounded_ledger import BoundedLedger
+            state = BoundedLedger(service.jobs).state(operation)
+            if state.get('phase') != 'completed' or state.get('outcome') != outcome:
+                # Cached service responses contain transport wrapper fields.
+                if state.get('phase') != 'completed' or any(state.get('outcome', {}).get(key) != outcome.get(key)
+                        for key in ('error_code', 'proof_id', 'settlement_evidence')):
+                    return None
+            evidence = bounded_evidence(service, operation)
+        else:
+            return None
+        if outcome.get('settlement_evidence') == evidence and outcome.get('proof_id') == evidence['proof_id']:
+            return evidence
+    except (ContractError, KeyError, ValueError, TypeError):
+        pass
+    return None
+
+
+def public_settlement(request, ref, evidence):
+    from persistent_atp_client.codecs import fingerprint
+    return {'format': PUBLIC_FORMAT, 'error_code': REJECTION_CODE,
+        'operation_ref': ref.to_dict(), 'request_id': request.request_id,
+        'request_fingerprint': fingerprint(request), 'proof_id': evidence['proof_id'],
+        'service_receipt_hash': content_hash(evidence), 'execution_settled': True}

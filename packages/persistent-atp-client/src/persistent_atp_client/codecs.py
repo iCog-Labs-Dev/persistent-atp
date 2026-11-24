@@ -7,7 +7,7 @@ from dataclasses import fields, is_dataclass
 from datetime import datetime, timezone
 from typing import Any
 
-from .models import ACTION_TYPES, ActionRequest, ArtifactRef, Budget, Preconditions, QueueResearchMoves, ResearchGuidance, CoordinatorEscalation, QueueCoordinatorEscalations
+from .models import ACTION_TYPES, ActionRequest, ArtifactRef, Budget, Preconditions, QueueResearchMoves, ResearchGuidance, CoordinatorEscalation, QueueCoordinatorEscalations, refinement_policy_from_dict
 
 
 def _dump(value: Any) -> Any:
@@ -63,12 +63,14 @@ def request_from_dict(raw: object) -> ActionRequest:
     if cls is None:
         raise ValueError("unknown action kind")
     data = {name: value for name, value in action.items() if name != "kind"}
-    if cls.kind in {"proof-create", "statement-align", "formal-resume"}:
+    if cls.kind in {"proof-create", "statement-align", "formal-resume", "hypothesis-revise"}:
         for name in ("spec_artifact", "lean_source_artifact", "checkpoint_artifact"):
             if name in data and data[name] is not None:
                 data[name] = _strict(ArtifactRef, data[name])
-    if cls.kind in {"formal-search", "formal-resume"} and "budget" in data:
+    if cls.kind in {"formal-search", "formal-resume", "parent-refine"} and "budget" in data:
         data["budget"] = _strict(Budget, data["budget"])
+    if cls.kind=='bounded-refine' and 'policy' in data:
+        data['policy']=refinement_policy_from_dict(data['policy'])
     if cls is QueueResearchMoves and "moves" in data:
         if not isinstance(data["moves"], list):
             raise ValueError("moves must be a list")
