@@ -354,7 +354,7 @@ replay receipt requires reconciliation before further mathematical execution.
 The final report includes usage and a committed `bounded_audit_artifact` with
 child identities, selection evidence and budget accounting.
 
-To exercise the original logarithm task through the live managed WebSocket path,
+To exercise a supplied theorem through the live managed WebSocket path,
 provision an isolated production receiver configuration, PostgreSQL, native MORK,
 a running real formal provider and its matching Mathlib audit profile. Export the
 provider credentials and the normal `PERSISTENT_ATP_FORMAL_*` and intake settings,
@@ -363,24 +363,58 @@ then run from a clean, committed checkout:
 ```bash
 PYTHONPATH=src:.:packages/persistent-atp-client/src scripts/with-mork.sh .venv/bin/python \
   -m omegaclaw.refinement_probe run \
+  --spec fixtures/proof_probe/truth.json --expect verified \
   --receiver-config /absolute/isolated-receiver.json \
   --profile /absolute/mathlib-audit-profile.json \
   --omega-source /absolute/pinned-Omega-checkout \
   --output .runs/omega-live-mathlib
 ```
 
-The probe archives committed source, enables bounded Mathlib reuse, and submits
-one live task without prepared candidates, proofs or model replacements. It
-restarts Omega during the original bounded operation while the receiver and
-provider continue, then checks recovery in a fresh receiver process. This tests
-coordinator recovery, not native search frontier restoration. Its JSON report
-separates `direct-proof`, `verified-refinement` and `completed-unverified`, checks
-every verified claim's alignment and independent replay, and requires a bound
-native usage audit for the selected lemma. Exit status 0 means the operational
-checks passed with settled execution; mathematical success is a separate report
-field. Status 2 retains unknown settlement, and status 1 reports a failed check.
-The run directory contains source provenance, budgets, task caches, operation
-records and proof artifacts. Existing `docs/` files are not part of the run.
+`--spec` is required and uses the existing seven-field theorem-specification
+schema. It supplies statements, definitions and assumptions; operator settings
+such as budgets, native paths and outcome expectations are separate. The probe
+copies both the original JSON bytes and its validated canonical form into the
+run directory and binds them by hash. Execution uses that captured input.
+
+`--expect` selects acceptance criteria:
+
+| Expectation | Required result |
+|---|---|
+| `operational` (default) | Operational checks pass and execution is settled; proof success is recorded separately. |
+| `verified` | The target is verified through its own exact alignment and independent replay. A direct proof is sufficient. |
+| `verified-refinement` | The target is verified using a live generated, independently verified lemma, with a bound native usage audit. |
+| `unverified` | The target remains unverified and execution is settled. This does not establish mathematical falsity. |
+
+Use `--expect-reason CODE` when a case requires a particular terminal refusal
+or stopping reason. Expectations are checked after execution and are not sent
+to the formalizer or research worker. `--budget /absolute/policy.json` accepts
+the bounded-v1 policy structure shown above; defaults retain the existing limits.
+
+Restart testing is opt-in with `--restart inflight`. This requires observing
+and restarting the original bounded operation; a run that finishes before that
+scenario is exercised does not pass the requested restart check. Otherwise a
+quick direct proof needs no restart or lemma invention. Every completed run
+checks recovery in a fresh receiver process after collection. These checks
+exercise coordinator recovery and persisted evidence, not native frontier restore.
+
+The probe archives committed source, enables reuse within the existing pinned
+Lean/Mathlib profile, and submits one task without prepared candidates, proofs
+or model replacements. It checks every verified claim's alignment and replay,
+and compares the final audit/export against the recovered proof revision.
+Exit status 0 means operational checks, settlement and the selected expectation
+all passed. Status 2 reports unknown settlement; status 1 reports an error,
+failed check or unmet expectation. The report separates `operational_passed`,
+`expectation.passed`, `acceptance_passed` and `mathematical_outcome`.
+
+The benchmark case index is `fixtures/proof_probe/cases.json`. It covers truth,
+quantified implication, conjunction, natural-number arithmetic, real algebra,
+nonzero side conditions, the logarithm example and a false control. Each spec
+can be run independently with the listed expectation and a fresh receiver root.
+The index records benchmark goals, not claims that every case has passed live.
+The logarithm case remains an operational regression; use `--expect verified`
+to require an actual proof of it. Run directories contain source/input hashes,
+budgets, caches, operation records and artifacts. Existing `docs/` files are not
+included in the source archive and are not committed by this workflow.
 
 Task intake is persisted before the channel consumes the message. The server
 must preserve its URL/session namespace and monotonically increasing `seq`

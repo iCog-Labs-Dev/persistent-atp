@@ -11,8 +11,13 @@ from commit_gate.canon import canonical_json, content_hash
 from omegaclaw.bounded_ledger import BoundedLedger
 from omegaclaw.jobs import JobLedger
 from omegaclaw.refinement_evidence import assess_refinement, budget_evidence, verified_claim
-from omegaclaw.refinement_probe import POLICY, TARGET, preflight, restart_binding, source_archive, task_request
+from omegaclaw.probe_inputs import DEFAULT_POLICY as POLICY
+from omegaclaw.refinement_probe import preflight, restart_binding, source_archive, task_request
 from omegaclaw.tests.test_lemma_reuse import verified_graph
+
+SPEC={'theorem':'For every proposition P, P implies P.','definitions':{},'assumptions':[],
+    'quantifier_domains':{'P':'Prop'},'allowed_background':['Lean logic.'],
+    'targets':['For every proposition P, P implies P.'],'verification_policy':{'independent_lean_replay':True}}
 
 
 @pytest.fixture
@@ -34,24 +39,24 @@ def aligned_graph(verified_graph):
 
 
 def test_live_request_has_explicit_limits_and_no_prepared_proof():
-    task=task_request('reference')
-    assert task['spec']['theorem']==TARGET and task['spec']['targets']==[TARGET]
+    task=task_request(SPEC,'reference')
+    assert task['spec']==SPEC
     assert task['refinement_budget']==POLICY
     assert task['refinement_policy']=='bounded-v1'
     assert task['max_cycles']==2 and task['max_research']==1
     assert 'declaration' not in task and 'review' not in task and 'candidate' not in task
     task['refinement_budget']['initial']['max_steps']=1
-    assert task_request('reference')['refinement_budget']['initial']['max_steps']==48
+    assert task_request(SPEC,'reference')['refinement_budget']['initial']['max_steps']==48
 
 
 @pytest.mark.parametrize('timeout',[True,0,3601,600.5])
 def test_invalid_task_deadlines_fail_before_runtime_start(timeout):
-    with pytest.raises(ValueError,match='deadline'):task_request('reference',timeout)
+    with pytest.raises(ValueError,match='deadline'):task_request(SPEC,'reference',timeout)
 
 
 @pytest.fixture
 def workflow():
-    return {'tasks':{'task':{'request':task_request('reference'),'created_at':100,'deadline':700,
+    return {'tasks':{'task':{'request':task_request(SPEC,'reference'),'created_at':100,'deadline':700,
         'proof_id':'p1','phase':'bounded'}},'intents':{'original':{'id':'original','kind':'bounded-refine',
         'request':{'request_id':'immutable'},'fingerprint':'digest','ref':{'operation_id':'op1'}}}}
 
@@ -195,7 +200,7 @@ def test_live_preflight_requires_real_profile_bound_mathlib_and_http_models():
     config=SimpleNamespace(imports=('Init','Mathlib'),lemma_reuse='simp-prefix',provider='DeepSeek',llm=lambda:client)
     formal=SimpleNamespace(config=SimpleNamespace(mode='real'),client=lambda:None,
         deployment=lambda client:('frozen','frozen-best-first',{'environment_id':'mathlib'}),
-        reuse_profile=lambda **kwargs:{'environment_id':'mathlib'})
+        reuse_profile=lambda **kwargs:{'environment_id':'mathlib','imports':['Init','Mathlib']})
     class Receiver:
         async def capabilities(self,version):
             return CapabilitySet(version,frozenset({'bounded-refine','lemma-bridge'}),
@@ -204,7 +209,7 @@ def test_live_preflight_requires_real_profile_bound_mathlib_and_http_models():
     assert preflight(host)['worker_endpoint_host']=='example.invalid'
     formal.reuse_profile=lambda **kwargs:None
     with pytest.raises(ValueError,match='profile'):preflight(host)
-    formal.reuse_profile=lambda **kwargs:{}
+    formal.reuse_profile=lambda **kwargs:{'imports':['Init','Mathlib']}
     config.llm=lambda:MockLLMClient()
     with pytest.raises(ValueError,match='controlled'):preflight(host)
     config.llm=lambda:client;config.lemma_reuse='disabled'

@@ -1,0 +1,9 @@
+{
+  "theorem": "For every natural number n, n + 0 = n.",
+  "definitions": {"+": "Natural-number addition."},
+  "assumptions": [],
+  "quantifier_domains": {"n": "Nat"},
+  "allowed_background": ["Lean and Mathlib natural-number arithmetic."],
+  "targets": ["For every natural number n, n + 0 = n."],
+  "verification_policy": {"independent_lean_replay": true}
+}

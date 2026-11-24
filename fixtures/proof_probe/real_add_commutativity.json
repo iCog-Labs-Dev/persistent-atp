@@ -1,0 +1,9 @@
+{
+  "theorem": "For all real numbers x and y, x + y = y + x.",
+  "definitions": {"+": "Real-number addition."},
+  "assumptions": [],
+  "quantifier_domains": {"x": "Real", "y": "Real"},
+  "allowed_background": ["Mathlib real additive-group theory."],
+  "targets": ["For all real numbers x and y, x + y = y + x."],
+  "verification_policy": {"independent_lean_replay": true}
+}

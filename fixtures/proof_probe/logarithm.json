@@ -1,0 +1,12 @@
+{
+  "theorem": "Evaluate log_(5^2)(5^4). Show that it is 2.",
+  "definitions": {
+    "log_b(x)": "The real logarithm with base b and argument x, represented by Mathlib Real.logb b x.",
+    "number_domain": "Base, argument and result are real numbers; exponents are natural-number powers."
+  },
+  "assumptions": [],
+  "quantifier_domains": {},
+  "allowed_background": ["Standard Mathlib real arithmetic, power identities and Mathlib.Analysis.SpecialFunctions.Log.Base."],
+  "targets": ["Evaluate log_(5^2)(5^4). Show that it is 2."],
+  "verification_policy": {"independent_lean_replay": true}
+}
