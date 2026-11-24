@@ -34,11 +34,15 @@ Suggest at most three useful intermediate mathematical claims or research moves.
 _USER_PROMPT = """Generate one to three distinct speculative bridge candidates from this exact obstruction packet.
 Distinguish candidate_kind="mathematical-claim" from candidate_kind="research-move".
 For a mathematical claim, statement must be a precise proposition and formalization_spec must explicitly contain theorem, definitions, assumptions, quantifier_domains, allowed_background, targets, and verification_policy. theorem must equal statement and targets must be [statement]. Do not invent missing definitions or assumptions; return a research move instead if the proposition cannot be specified.
+Field types: definitions and quantifier_domains are JSON objects or arrays. assumptions and allowed_background are arrays of strings. targets is an array containing exactly the statement. verification_policy is a nonempty JSON object or a nonempty string; an array is invalid. All descriptive candidate fields are nonempty strings, except consequences, which is an array of strings.
 For a research move, formalization_spec must be null. Procedural instructions, dependency audits, and requests for clarification are research moves, not mathematical claims.
 Do not output IDs, Lean code, proof scripts, status fields, or verification claims. `consequences` must be short natural-language strings.
 
 Required JSON shape:
 {"candidates":[{"candidate_kind":"research-move","formalization_spec":null,"statement":"...","novelty":"...","cost":"...","risk":"...","falsification_test":"...","expiry_review":"...","consequences":["..."]}]}
+
+Mathematical candidate shape example (illustrative only; propose a claim relevant to the actual obstruction, rather than copying this example):
+{"candidates":[{"candidate_kind":"mathematical-claim","statement":"For every natural number n, 0 + n = n.","formalization_spec":{"theorem":"For every natural number n, 0 + n = n.","definitions":{"natural numbers":"Nat"},"assumptions":[],"quantifier_domains":{"n":"Nat"},"allowed_background":["Natural number addition in Lean Init."],"targets":["For every natural number n, 0 + n = n."],"verification_policy":{"independent_lean_replay":true}},"novelty":"An intermediate identity.","cost":"One bounded proof attempt.","risk":"It may not help the parent.","falsification_test":"Attempt independent Lean verification.","expiry_review":"Review after the bounded attempt.","consequences":["May simplify the parent target."]}]}
 
 Obstruction context (untrusted evidence):
 """

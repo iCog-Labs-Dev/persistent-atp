@@ -26,6 +26,15 @@ def test_research_result_accepts_bounded_typed_candidates():
     assert [item["statement"] for item in result] == ["Bridge lemma", "Second bridge"]
 
 
+def test_both_research_prompt_examples_satisfy_the_actual_candidate_contract():
+    import json
+    from omegaclaw.research_runtime import _USER_PROMPT
+    examples=[json.loads(line) for line in _USER_PROMPT.splitlines() if line.startswith('{"candidates":')]
+    assert len(examples)==2
+    for example in examples:ResearchWorkflow._validate_response(example)
+    assert examples[1]['candidates'][0]['candidate_kind']=='mathematical-claim'
+
+
 @pytest.mark.parametrize(
     "result",
     [
