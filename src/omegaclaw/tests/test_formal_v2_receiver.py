@@ -131,6 +131,7 @@ def provider(tmp_path, monkeypatch):
     @asynccontextmanager
     async def lifespan(app):
         app.state.formal = FormalService(registry=registry, state_dir=tmp_path / 'provider', backends={'accepted-gnn': backend})
+        backend.fixture_service = app.state.formal
         yield
         await app.state.formal.close()
     app = FastAPI(lifespan=lifespan)

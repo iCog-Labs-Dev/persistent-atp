@@ -46,8 +46,8 @@ class IntakeConfig:
             raise ValueError('intake timeout must be within (0, 120] seconds')
         if self.lemma_reuse not in {'disabled', 'source-prefix', 'simp-prefix'}:
             raise ValueError('unknown verified lemma reuse policy')
-        if self.lemma_reuse != 'disabled' and self.imports != ('Init',):
-            raise ValueError('initial verified lemma reuse requires Init-only imports')
+        if self.lemma_reuse != 'disabled' and self.imports not in {('Init',), ('Init', 'Mathlib')}:
+            raise ValueError('verified lemma reuse supports Init or pinned Init,Mathlib imports')
 
     @classmethod
     def from_environment(cls):
@@ -289,13 +289,20 @@ class IntakeWorkflow:
             service.catch_up(proof)
             state = service.jobs.intake_state(operation)
             refinement_state = service.refinement.validate_history(operation) if refinement else None
+        audit_profile = service.formal.reuse_profile()
+        if state.get('audit_environment'):
+            from .reuse_environment import binding as environment_binding
+            if audit_profile is None or environment_binding(audit_profile) != state['audit_environment']:
+                raise ValueError('saved intake audit environment changed')
         if state and (state.get('contract_manifest') != MANIFEST_HASH or state['proof_id'] != proof
                 or state.get('claim_id') != target_claim_id
                 or state['config_hash'] != self.config.checkpoint_hash()):
             raise ValueError('intake configuration or contract changed; reconcile the admitted operation')
         if not state:
             # Capability I/O happens before leasing, outside the shared lock.
-            identity, _, deployment = service.formal.deployment(service.formal.client())
+            selected = service.formal.deployment(service.formal.client())
+            identity, _, deployment = selected
+            audit_profile = service.formal.reuse_profile(deployment=selected)
             with service.lock:
                 claim = service.view.node(target_claim_id)
                 if not claim or not claim.fields.get('theorem_spec_artifact'):
@@ -341,6 +348,12 @@ class IntakeWorkflow:
                     for edge in service.view.edges_from(record['id'], 'DEPENDS_ON'))
                 if lemma is not None:
                     state['verified_lemma'] = lemma
+                if audit_profile is not None:
+                    from .reuse_environment import binding as environment_binding
+                    ref = service.artifacts.put(canonical_json(audit_profile))
+                    state['audit_environment'] = environment_binding(audit_profile)
+                    if ref != state['audit_environment']['profile_artifact']:
+                        raise ValueError('reuse environment artifact content address changed')
                 if refinement_state:
                     if lemma != refinement_state['lemma'] or target_claim_id != refinement_state['claim_id']:
                         raise ValueError('refinement intake differs from its admitted verified lemma')
@@ -413,7 +426,9 @@ class IntakeWorkflow:
                             ops.append(SetField('FormalDeclaration', state['declaration_id'],
                                 'parent_refinement_artifact', state['refinement_artifact'], prior=None))
                         ops += [UpsertNode('Environment', state['environment_id'], {'toolchain': self.config.toolchain,
-                            'environment_hash': state['environment_hash'], 'provider_environment_id': state['provider_environment_id']}),
+                            'environment_hash': state['environment_hash'], 'provider_environment_id': state['provider_environment_id'],
+                            **({'audit_environment_artifact': state['audit_environment']['profile_artifact']}
+                                if state.get('audit_environment') else {})}),
                             AddEdge('PINNED_ENVIRONMENT', state['declaration_id'], state['environment_id'], state['environment_id'] + '-pin')]
                         self._commit(lease, ops, operation=operation, state=state)
                     finally:

@@ -299,6 +299,28 @@ in `PERSISTENT_ATP_REUSE_LEAN`. The receiver must advertise `bounded-refine` und
 SDK contract `2.4`. Existing task envelopes and cached tasks keep their original
 behavior unless the policy is explicitly requested.
 
+Verified reuse also supports standalone declarations with `Init,Mathlib` imports
+in the pinned Lean `4.10.0-rc1` / Mathlib `29dcec074de168ac2bf835a77ef68bbe069194c5`
+environment. Set `PERSISTENT_ATP_INTAKE_IMPORTS=Init,Mathlib` and
+`PERSISTENT_ATP_REUSE_ENVIRONMENT` to an absolute receiver-owned audit profile.
+Provision that profile from trusted deployment metadata:
+
+```bash
+.venv/bin/python -m omegaclaw.reuse_environment /absolute/build-config.json /absolute/audit-profile.json
+```
+
+The build configuration supplies `deployment_id`, `environment_id`, the frozen
+provider's `provider_manifest`, `toolchain`, absolute `lean`, `project_root`,
+`provider_root` (its `maths_ai` directory), `pantograph_root`, and ordered
+`library_paths`. Use the actual frozen runtime's environment manifest; a provider
+hash by itself does not establish the local audit environment. The provisioner
+pins compiled assets, dependency manifests, native helper/backend bytes, and
+provider implementation files. The receiver checks the deployment binding and
+asset identity before work, during recovery, and around the parent-use audit.
+The audit runs with explicit library paths rather than ambient `LEAN_PATH`.
+Changed bindings stop the operation. Exported proofs include the profile artifact.
+Existing `Init`-only bindings retain their format and checkpoint identities.
+
 The receiver persists one initial parent attempt, at most one research response,
 the first complete mathematical candidate in committed result order, independent
 candidate verification, and at most one new parent attempt. Procedural research

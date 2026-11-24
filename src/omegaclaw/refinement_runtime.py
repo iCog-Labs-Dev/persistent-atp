@@ -146,7 +146,7 @@ class ParentRefinementWorkflow:
             'deadline': deadline, 'lemma': lemma, 'lineage_artifact': ref, 'initial_lease': lease,
             'initial_ops': [op.to_dict() for op in ops],
             'config_hash': service.intake.config.checkpoint_hash(), 'provider_url': service.formal.config.url,
-            'formal_config_hash': content_hash(service.formal.config.__dict__),
+            'formal_config_hash': content_hash(service.formal.config.checkpoint_values()),
             'records': [{'id': node.node_id, 'label': node.label, 'fields': deepcopy(dict(node.fields))}
                         for node in records]}
         return state, ops
@@ -177,10 +177,12 @@ class ParentRefinementWorkflow:
             service.catch_up(proof)
             state = service.jobs.refinement_state(operation)
             if state and (state['request'] != request or state['config_hash'] != service.intake.config.checkpoint_hash()
-                    or state['formal_config_hash'] != content_hash(service.formal.config.__dict__)
+                    or state['formal_config_hash'] != content_hash(service.formal.config.checkpoint_values())
                     or state['provider_url'] != service.formal.config.url
                     or deadline is not None and state['deadline'] != deadline):
                 raise ValueError('parent refinement identity or configuration changed')
+            if state.get('lemma', {}).get('audit_environment'):
+                validate_binding(service,state['lemma'])
             if state.get('outcome'):
                 return state['outcome']
             if (cancelled() or state and time.time() >= state['deadline']

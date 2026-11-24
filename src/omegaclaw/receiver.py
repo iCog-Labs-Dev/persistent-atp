@@ -200,6 +200,14 @@ class ReferenceReceiver:
         # Pending readiness keeps configured actions discoverable so admission
         # can defer with a retryable error rather than reject the user's intent.
         supports_formal = self.service.formal is not None and readiness is not False
+        reuse_configured = True
+        if (self.service.formal is not None and self.service.intake is not None
+                and self.service.intake.config.lemma_reuse != 'disabled'
+                and self.service.intake.config.imports != ('Init',)):
+            try:
+                self.service.formal.reuse_profile(verify_files=False)
+            except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                reuse_configured = False
         if self.service.profile == "production":
             actions = {kind: value for kind, value in actions.items() if kind in {
                 "proof-create", "proof-status", "proof-audit", "proof-export",
@@ -214,7 +222,7 @@ class ReferenceReceiver:
             actions.pop('hypothesis-formalize', None)
             actions.pop('hypothesis-revise', None)
         if (self.service.refinement is None or self.service.intake.config.lemma_reuse == 'disabled'
-                or not self.service.formal.config.reuse_lean or not supports_formal):
+                or not self.service.formal.config.reuse_lean or not supports_formal or not reuse_configured):
             actions.pop('parent-refine', None)
             actions.pop('bounded-refine',None)
         if self.service.bounded is None or self.service.formal is None or self.service.formal.config.mode!='real':

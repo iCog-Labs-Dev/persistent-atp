@@ -75,6 +75,13 @@ class FormalProviderConfig:
     poll_seconds: float = .25
     mode: str = 'real'
     reuse_lean: str | None = None
+    reuse_environment: str | None = None
+
+    def checkpoint_values(self):
+        values = dict(self.__dict__)
+        if self.reuse_environment is None:
+            values.pop('reuse_environment')  # Preserve admitted Init operation identities.
+        return values
 
     def __post_init__(self):
         parsed = urlsplit(self.url)
@@ -104,7 +111,8 @@ class FormalProviderConfig:
             replay_steps=int(os.environ.get('PERSISTENT_ATP_FORMAL_REPLAY_STEPS', '128')),
             replay_wall_clock_ms=int(os.environ.get('PERSISTENT_ATP_FORMAL_REPLAY_WALL_CLOCK_MS', '60000')),
             timeout=float(os.environ.get('PERSISTENT_ATP_FORMAL_HTTP_TIMEOUT', '90')),
-            reuse_lean=os.environ.get('PERSISTENT_ATP_REUSE_LEAN') or None)
+            reuse_lean=os.environ.get('PERSISTENT_ATP_REUSE_LEAN') or None,
+            reuse_environment=os.environ.get('PERSISTENT_ATP_REUSE_ENVIRONMENT') or None)
 
 
 class _Evidence:
@@ -147,6 +155,19 @@ class FormalWorkflow:
         return MathsAIHTTPFormalATP(self.config.url, artifacts=_Artifacts(self.service),
             timeout=self.config.timeout, token=self.config.token)
 
+    def reuse_profile(self, *, deployment=None, verify_files=True):
+        intake = getattr(self.service, 'intake', None)
+        if intake is None or intake.config.lemma_reuse == 'disabled' or intake.config.imports == ('Init',):
+            return None
+        if not self.config.reuse_environment:
+            raise ValueError('Mathlib lemma reuse requires a pinned receiver environment profile')
+        if not self.config.reuse_lean:
+            raise ValueError('Mathlib lemma reuse requires an explicitly configured Lean auditor')
+        from .reuse_environment import load_profile
+        return load_profile(self.config.reuse_environment, lean=self.config.reuse_lean,
+            imports=intake.config.imports, toolchain=intake.config.toolchain,
+            deployment=deployment, verify_files=verify_files)
+
     def deployment(self, client):
         caps = client.formal_capabilities()  # Exact pinned nine-schema compatibility.
         identity = self.config.deployment_id or (caps.get('default') or {}).get('deployment_id')
@@ -169,7 +190,8 @@ class FormalWorkflow:
             client = self.client()
             client.timeout = min(client.timeout, 5)
             client.observation_deadline = time.time() + 5
-            self.deployment(client)
+            deployment = self.deployment(client)
+            self.reuse_profile(deployment=deployment)
             return True
         except (FormalV2Error, OSError, ValueError, KeyError, TypeError):
             return False
@@ -290,6 +312,11 @@ class FormalWorkflow:
         if (environment is None or environment.fields.get('environment_hash') != selected['environment_hash']
                 or environment.fields.get('provider_environment_id') != selected['environment_id']):
             raise FormalV2Error('committed environment differs from configured provider deployment')
+        audit_profile = self.reuse_profile(deployment=deployment)
+        if audit_profile is not None:
+            from .reuse_environment import binding as environment_binding
+            if environment.fields.get('audit_environment_artifact') != content_hash(audit_profile):
+                raise FormalV2Error('formal declaration differs from the pinned local audit environment')
         reuse = None
         if declaration.fields.get('lemma_reuse_artifact'):
             from .lemma_reuse import _artifact, validate_binding
@@ -303,6 +330,11 @@ class FormalWorkflow:
                 raise FormalV2Error('verified lemma reuse requires an installed native Lean auditor')
             reuse = {'binding_artifact': binding_ref, 'lean': str(binary),
                 'lean_binary_hash': 'sha256:' + hashlib.sha256(binary.read_bytes()).hexdigest()}
+            if binding.get('audit_environment'):
+                from .reuse_environment import binding as environment_binding
+                if audit_profile is None or environment_binding(audit_profile) != binding['audit_environment']:
+                    raise FormalV2Error('parent local audit environment differs from its verified lemma')
+                reuse['audit_environment'] = binding['audit_environment']
         number = int(content_hash(operation)[7:], 16)
         run, root, checkpoint = f'{proof}/fr-{number}', f'{proof}/fs-{number}', f'{proof}/fc-{number}'
         actor = 'omega-formal-atp'
@@ -373,6 +405,7 @@ class FormalWorkflow:
                 replay_budget['wall_clock_ms'] if replay_budget else self.config.replay_wall_clock_ms),
             **({'replay_request_budget': replay_budget} if replay_budget else {}),
             'packet_artifact': packet, 'deadline': time.time() + self.config.wall_clock_ms / 1000 + 120,
+            **({'audit_environment': environment_binding(audit_profile)} if audit_profile is not None else {}),
             **({'lemma_reuse': reuse} if reuse is not None else {})}
 
     def run_selected(self, operation, selection, *, cancelled=lambda: False, on_progress=None):
@@ -411,6 +444,12 @@ class FormalWorkflow:
                 state = self._prepare(operation, proof, claim, budget, client, deployment,
                     **({'selection': selection} if selection is not None else {}), replay_budget=replay_budget)
                 self._save(operation, state)  # BEFORE any provider mutation.
+        if state.get('audit_environment') or state.get('lemma_reuse', {}).get('audit_environment'):
+            from .reuse_environment import binding as environment_binding
+            profile = self.reuse_profile()
+            if profile is None or environment_binding(profile) != state.get('audit_environment',
+                    state.get('lemma_reuse', {}).get('audit_environment')):
+                raise FormalV2Error('saved parent audit environment changed')
         run = state['run_id']
         client.restore_prepared(state['request'])
         if state.get('binding'):
@@ -586,11 +625,19 @@ class FormalWorkflow:
             'lemma_binding_artifact': reuse['binding_artifact'], 'parent_name': parent_name,
             'lemma_name': binding['lean_name'], 'lean_binary_hash': reuse['lean_binary_hash'],
             'source_hash': 'sha256:' + hashlib.sha256(source.encode()).hexdigest()}
+        profile = None
+        if reuse.get('audit_environment'):
+            from .reuse_environment import binding as environment_binding
+            profile = self.reuse_profile()
+            if profile is None or environment_binding(profile) != reuse['audit_environment']:
+                raise FormalV2Error('parent audit environment changed before usage verification')
+            expected['audit_environment'] = reuse['audit_environment']
         if 'lemma_use_audit_artifact' not in state:
             remaining = min(state['replay_wall_clock_ms'] / 1000, state['deadline'] - time.time())
             if remaining <= 0:
                 raise FormalV2Error('parent lemma usage audit deadline elapsed')
-            audit = audit_parent_usage(source, parent_name, binding['lean_name'], lean=reuse['lean'], timeout=remaining)
+            audit = audit_parent_usage(source, parent_name, binding['lean_name'], lean=reuse['lean'], timeout=remaining,
+                **({'environment': profile} if profile else {}))
             audit.update({key: value for key, value in expected.items() if key not in audit})
             state['lemma_use_audit_artifact'] = service.artifacts.put(canonical_json(audit))
             self._save(operation, state)  # BEFORE promoting the parent claim.

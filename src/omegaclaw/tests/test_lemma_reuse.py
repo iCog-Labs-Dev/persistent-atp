@@ -29,7 +29,7 @@ def test_disabled_reuse_preserves_existing_checkpoint_identity():
 
 
 def test_reuse_requires_an_explicit_supported_source_scope():
-    with pytest.raises(ValueError, match='Init-only'):
+    with pytest.raises(ValueError, match='pinned Init,Mathlib'):
         IntakeConfig('DeepSeek', 'fixture', imports=('Mathlib',), lemma_reuse='source-prefix')
     with pytest.raises(ValueError, match='unknown verified lemma'):
         IntakeConfig('DeepSeek', 'fixture', lemma_reuse='invent-a-proof')

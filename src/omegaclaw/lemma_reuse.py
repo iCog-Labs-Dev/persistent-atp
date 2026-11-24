@@ -112,29 +112,45 @@ def verified_lemma(service, proof, claim_id, *, certificate_id=None, replay_id=N
             or audit.get('status') != 'passed' or audit.get('exit_code') != 0
             or audit.get('forbidden_axioms') != [] or not isinstance(source, str) or not source.strip()):
         raise ValueError('reused lemma requires complete successful native replay source')
-    target = certificate_data.get('native_target') or {}
-    steps = certificate_data.get('steps')
-    header = f"theorem {name} : {declaration.fields.get('lean_type')}"
-    expected_draft = f'import Init\n\n{header} := by\n  exact persistent_atp_pending_proof\n'
-    if (original_source != expected_draft or target.get('declaration') != name
-            or target.get('header', '').strip() != header or target.get('prefix', '').strip()
-            or not isinstance(steps, list) or not steps
-            or any(not isinstance(step, str) or not step.strip() for step in steps)):
-        raise ValueError('initial reuse requires a standalone Init intake declaration and native proof path')
-    body = '\n'.join('  focus\n' + '\n'.join('    ' + line for line in step.splitlines()) for step in steps)
-    checked_proof = f'{header} := by\n{body}\n'
-    if checked_proof not in source:
-        raise ValueError('native replay source differs from the certificate proof path')
-    # Reuse only the checked declaration. Native audit imports/guards/printing
-    # are not part of the theorem and need not enter the parent's source.
-    reusable_source = 'import Init\n\n' + checked_proof
     pins = service.view.edges_from(declaration_id, 'PINNED_ENVIRONMENT')
     if len(pins) != 1:
         raise ValueError('reused lemma needs one environment pin')
     environment = _node(service, pins[0].dst_id, 'Environment')
     if environment.fields.get('environment_hash') != fields['environment_hash']:
         raise ValueError('reused lemma environment pin differs')
-    return {'format': 'persistent-atp-verified-lemma-v1', 'proof_id': proof, 'claim_id': claim_id,
+    profile = None
+    imports = ['Init']
+    if environment.fields.get('audit_environment_artifact'):
+        from .reuse_environment import binding as environment_binding, validate_profile
+        profile = json.loads(_artifact(service, environment.fields['audit_environment_artifact']))
+        configured = service.formal.reuse_profile()
+        if configured is None or configured != validate_profile(profile):
+            raise ValueError('reused lemma audit environment differs from configured profile')
+        if (profile['environment_hash'] != fields['environment_hash']
+                or profile['environment_id'] != environment.fields.get('provider_environment_id')
+                or profile['toolchain'] != environment.fields.get('toolchain')):
+            raise ValueError('reused lemma audit environment differs from committed environment')
+        imports = profile['imports']
+    target = certificate_data.get('native_target') or {}
+    steps = certificate_data.get('steps')
+    header = f"theorem {name} : {declaration.fields.get('lean_type')}"
+    prelude = '\n'.join('import ' + module for module in imports)
+    expected_draft = f'{prelude}\n\n{header} := by\n  exact persistent_atp_pending_proof\n'
+    if (original_source != expected_draft or target.get('declaration') != name
+            or target.get('header', '').strip() != header or target.get('prefix', '').strip()
+            or not isinstance(steps, list) or not steps
+            or any(not isinstance(step, str) or not step.strip() for step in steps)):
+        raise ValueError('reuse requires a standalone intake declaration under pinned imports and native proof path')
+    body = '\n'.join('  focus\n' + '\n'.join('    ' + line for line in step.splitlines()) for step in steps)
+    checked_proof = f'{header} := by\n{body}\n'
+    if checked_proof not in source:
+        raise ValueError('native replay source differs from the certificate proof path')
+    # Reuse only the checked declaration. Native audit imports/guards/printing
+    # are not part of the theorem and need not enter the parent's source.
+    reusable_source = prelude + '\n\n' + checked_proof
+    return {'format': 'persistent-atp-verified-lemma-v2' if profile else 'persistent-atp-verified-lemma-v1',
+        **({'imports': imports, 'audit_environment': environment_binding(profile)} if profile else {}),
+        'proof_id': proof, 'claim_id': claim_id,
         'certificate_id': certificate_id, 'replay_id': replay_id, 'declaration_id': declaration_id,
         'lean_name': name, 'lean_type': declaration.fields.get('lean_type'),
         'environment_hash': fields['environment_hash'], 'source': reusable_source,
@@ -158,7 +174,7 @@ def prefix_source(binding, *, mode):
     return binding['source'].rstrip() + suffix
 
 
-def audit_parent_usage(source, parent_name, lemma_name, *, lean, timeout):
+def audit_parent_usage(source, parent_name, lemma_name, *, lean, timeout, environment=None):
     """Fresh Lean checks the actual retained proof value for the lemma constant."""
     if any(not isinstance(name, str) or not _NAME.fullmatch(name) for name in (parent_name, lemma_name)):
         raise ValueError('parent usage audit requires simple Lean declaration names')
@@ -174,9 +190,16 @@ def audit_parent_usage(source, parent_name, lemma_name, *, lean, timeout):
     with tempfile.TemporaryDirectory(prefix='patp-lemma-use-') as directory:
         path = Path(directory) / 'Parent.lean'
         path.write_text('import Lean\n' + source + check)
-        result = subprocess.run([str(binary), str(path)], capture_output=True, text=True, timeout=timeout)
+        kwargs = {}
+        if environment is not None:
+            from .reuse_environment import audit_environment, binding, validate_profile
+            validate_profile(environment, lean=lean)
+            kwargs = {'env': audit_environment(environment, directory), 'cwd': directory}
+        result = subprocess.run([str(binary), str(path)], capture_output=True, text=True, timeout=timeout, **kwargs)
+        if environment is not None:validate_profile(environment, lean=lean)
     output = (result.stdout + result.stderr)[-16000:]
     return {'format': 'persistent-atp-lemma-use-audit-v1', 'parent_name': parent_name,
+        **({'audit_environment': binding(environment)} if environment is not None else {}),
         'lemma_name': lemma_name, 'source_hash': _hash(source.encode()),
         'lean_binary_hash': _hash(binary.read_bytes()), 'exit_code': result.returncode,
         'used': result.returncode == 0 and 'PERSISTENT_ATP_LEMMA_USED' in output,

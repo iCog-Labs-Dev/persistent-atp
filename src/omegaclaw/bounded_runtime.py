@@ -13,6 +13,7 @@ from .bounded_ledger import BoundedLedger,BoundedBlocked
 from .candidates import formalization_spec
 from .contracts import ContractError
 from .formal_runtime import LemmaUsageRejected
+from .reuse_environment import binding as environment_binding
 from .research_receipts import (
     REJECTION_CODE, ResearchResponseRejected, received_text, rejection_outcome, bounded_evidence,
 )
@@ -39,6 +40,11 @@ class BoundedRefinementWorkflow:
         target=service.view.node(proof+'/proof')
         if target is None or target.fields.get('target_artifact')!=state['request']['theorem_hash']:
             raise BoundedBlocked('bounded literal theorem identity changed')
+        if state.get('audit_environment'):
+            from .reuse_environment import binding
+            profile=service.formal.reuse_profile()
+            if profile is None or binding(profile)!=state['audit_environment']:
+                raise BoundedBlocked('bounded audit environment changed')
         prepared=self.ledger.prepared(task)
         if any(event not in prepared for _,event in service.store.read_events_after(proof,state['last_revision'])):
             raise BoundedBlocked('proof changed outside the bounded workflow')
@@ -213,11 +219,19 @@ class BoundedRefinementWorkflow:
         policy_obj=refinement_policy_from_dict(policy)
         request={'proof_id':proof,'policy':policy,'expected_revision':expected_revision,
             'theorem_hash':theorem_hash,'deadline':deadline}
+        audit_profile=service.formal.reuse_profile()
+        if audit_profile is not None:
+            with service.lock:existing=self.ledger.state(task)
+            if not existing:
+                service.formal.reuse_profile(deployment=service.formal.deployment(service.formal.client()))
         with service.lock:
             state=self.ledger.state(task)
             if state:
+                if state.get('audit_environment') and (audit_profile is None
+                        or environment_binding(audit_profile)!=state['audit_environment']):
+                    raise BoundedBlocked('bounded audit environment changed')
                 if (state['request']!=request or state['config_hash']!=content_hash([
-                        service.intake.config.__dict__,service.formal.config.__dict__])):
+                        service.intake.config.__dict__,service.formal.config.checkpoint_values()])):
                     raise BoundedBlocked('bounded workflow request or configuration changed')
                 if state.get('outcome'):return state['outcome']
             else:
@@ -230,7 +244,9 @@ class BoundedRefinementWorkflow:
                 self._require_quiescent(task,proof)
                 state=self.ledger.start(task,{'proof_id':proof,'request':request,'phase':'initial',
                     'last_revision':expected_revision,'config_hash':content_hash([
-                        service.intake.config.__dict__,service.formal.config.__dict__])})
+                        service.intake.config.__dict__,service.formal.config.checkpoint_values()]),
+                    **({'audit_environment':environment_binding(audit_profile)}
+                        if audit_profile is not None else {})})
         stopped=lambda:cancelled() or time.time()>=deadline
         try:
             while True:

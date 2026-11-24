@@ -21,6 +21,8 @@ python3 -m pytest -q src/omegaclaw/tests/test_task_workflow.py \
   src/omegaclaw/tests/test_bounded_tasks.py \
   src/omegaclaw/tests/test_bounded_ledger.py \
   src/omegaclaw/tests/test_response_durability.py \
+  src/omegaclaw/tests/test_reuse_environment.py \
+  src/omegaclaw/tests/test_research_runtime.py \
   src/omegaclaw/tests/test_runtime_overlay.py \
   src/omegaclaw/tests/test_intake_metadata.py \
   src/omegaclaw/tests/test_receiver_v2.py \
