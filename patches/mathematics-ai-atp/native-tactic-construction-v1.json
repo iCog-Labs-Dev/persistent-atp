@@ -1,0 +1,20 @@
+{
+  "format": "persistent-atp-paired-provider-patch-v1",
+  "base_commit": "4a06e0b4487baf61425c0c923653ea3b61b22f13",
+  "provider_commit": "f84754f51dce279b4c2503262486b2ca4078edba",
+  "action_profile": "constructed-best-first-v1",
+  "patch_sha256": "a2498def82e348907a4c9d058421ba8d7ac4fac5afab99549a854283c8750c49",
+  "files": {
+    "maths_ai/accepted_gnn/constructed_actions.py": "57b99cc272645c8c9930595e245f79f785061b0766961604f967f37eb9cc8048",
+    "maths_ai/accepted_gnn/constructed_policy.py": "2395bf1762c3e7d7f963e6bce9ac6714d08941c01842fa8aca552a7048001dac",
+    "maths_ai/accepted_gnn/flat_actions.py": "243f0d6948a3446f76fea64d3e24a7ba6165428f9179089093c7abce6a3967aa",
+    "maths_ai/accepted_gnn/flat_policy.py": "040f5da1558338ac1b852efc0b98824e91ad45efcaf06b1f1b839dd3d210b5b7",
+    "maths_ai/accepted_gnn/tests/test_constructed_actions.py": "eea58226e673149dea4db3f247f425ba81c1956896d814fc94f0009361118b4e",
+    "maths_ai/formal/frozen_backend.py": "5a32af2a8ffb85b3c4e2b68cc31f249ca61094bdf7246c3e6f2c892ee2fd2283",
+    "maths_ai/formal/frozen_runtime.py": "0545f5e03312fc21ec4ffe0ad5c5b6cb4bcd147897c22cf1d0bad9f36da62ac9",
+    "maths_ai/formal/tests/test_constructed_native.py": "bd6037e0f14eddd7b48247668c1d8479d481b5b692a93a9de1395d635c059a27",
+    "maths_ai/formal/tests/test_frozen_native.py": "5c65c696a37cef76cdeacc04fa1e7a3b7dd4bfc67aecb9b0a06b2cb8236e2af6",
+    "maths_ai/gnn_inference/atp_lean_gnn/joint_source_decoder.py": "7fe3eae51e2ac6567449195fa0a38c47b267ebb0b6f6c25c71f3f451c22ea58a",
+    "maths_ai/gnn_inference/lean/GnnSearch.lean": "88df366429509607384c7f94d32bc1f13c1d4018526adc0a583422cd0c2cf4ca"
+  }
+}

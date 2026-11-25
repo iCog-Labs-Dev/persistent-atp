@@ -235,6 +235,42 @@ uv run persistent-atp-omega doctor --profile formal-v2 --require
 scripts/with-mork.sh uv run persistent-atp-omega serve --config formal
 ```
 
+For the experimental native tactic constructor, use a provider checkout with
+the `constructed-best-first-v1` profile. Its paired source patch is
+[`patches/mathematics-ai-atp/native-tactic-construction-v1.patch`](patches/mathematics-ai-atp/native-tactic-construction-v1.patch);
+the patch records its provider base and can be applied with `git am` on a
+separate provider branch. This is an HTTP provider deployment; the optional
+Python package pin does not select the running service's implementation.
+The original `frozen-best-first` behavior remains available for comparisons.
+
+Configure the provider's `MATHS_AI_FORMAL_DEPLOYMENTS` with
+[`examples/formal_v2/constructed-deployments.json`](examples/formal_v2/constructed-deployments.json)
+and set receiver `PERSISTENT_ATP_FORMAL_DEPLOYMENT=constructed` and
+`PERSISTENT_ATP_FORMAL_PROFILE=constructed-best-first-v1`. Rebuild the receiver's
+trusted reuse-environment profile from the deployed provider manifest and
+compiled assets: the new constructor modules change the environment hash.
+Existing environment bindings must not be reused or relabeled.
+
+The constructor supports reference terms, lemma lists, fresh binder names,
+and bounded conjunction/existential `rintro` and `rcases` patterns. It rejects
+unsupported binding forms and unresolved, inaccessible or ambiguous locals.
+Fresh names are scoped to the current goal. Construction metadata and
+reference exclusions appear in the native search summary; rejected proposals
+consume no Lean tactic trials. Well-formed actions can still fail Lean's type
+or applicability checks, and those executions consume trials normally.
+
+With the provider's dependencies and pinned native assets installed, set
+`MATHS_AI_GNN_BUNDLE`, `MATHS_AI_FROZEN_PANTOGRAPH`,
+`MATHS_AI_FROZEN_SOURCE_ROOT`, and the matching `LEAN_PATH`, then run:
+
+```bash
+bash scripts/test-native-tactic-construction.sh /path/to/Mathematics-ai-atp
+```
+
+This acceptance run requires native assets and exercises both constructor
+profiles, quantified goals, all conjunction children, independent replay,
+zero-trial rejection and a false control.
+
 Formal search requires a committed Lean declaration with its original name,
 type, source artifact, accepted alignment, and matching provider environment.
 Trusted formalization and review must supply these; Omega cannot grant itself

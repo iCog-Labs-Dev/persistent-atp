@@ -1,0 +1,2 @@
+# Unified patches contain whitespace-only context lines and mail separators.
+patches/**/*.patch -whitespace
