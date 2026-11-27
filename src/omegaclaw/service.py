@@ -16,7 +16,9 @@ from commit_gate.canon import canonical_json, content_hash
 from commit_gate.ops import AddEdge, UpsertNode
 from commit_gate.proposal import Proposal
 from commit_gate.state import MemoryView
-from commit_gate.store import JournalStore, LeaseCandidate
+from commit_gate.store import JournalStore, LeaseCandidate, ConcurrencyError
+from commit_gate.reasons import Reason
+from persistent_atp_client.errors import StalePrecondition
 from mathproof.scheduler import GlobalScheduler
 from mathproof.schemas import validate as validate_schema
 from alignment.models import AlignmentCriteria, AlignmentReviewRequest, AlignmentReviewResult
@@ -640,21 +642,41 @@ class OperationService:
             "summary": ("Target is lean-verified through independently replayed, committed evidence."
                 if status == "lean-verified" else f"claim remains {status}; independent Lean replay not recorded")}
 
+    def _expect_cycle_revision(self, proof_id: str, expected_revision: int | None):
+        if expected_revision is not None and self.store.head(proof_id)[0] != expected_revision:
+            raise StalePrecondition("proof revision changed before selected-cycle execution")
+
     def _cycle(self, proof_id: str, operation_id: str, *, category: str | None = None,
-               record_progress: bool = True) -> dict:
+               record_progress: bool = True, expected_revision: int | None = None) -> dict:
+        if expected_revision is not None and (type(expected_revision) is not int or expected_revision < 0):
+            raise ValueError("expected_revision must be a nonnegative integer")
         attempt_id = f"{proof_id}/at-{operation_id.replace('-', '')}"
         self.catch_up(proof_id)
         existing = self.view.node(attempt_id)
         if existing is not None:
+            # A crash after the gate append but before the receiver's terminal
+            # update must recover the original work, not reject its advanced head.
+            if expected_revision is not None:
+                packet = json.loads(self.artifacts.get(existing.fields["packet_artifact"]))
+                if packet["snapshot_revision"] != expected_revision or packet["proof_id"] != proof_id:
+                    raise StalePrecondition("committed attempt belongs to another execution revision")
             return {**self._status(proof_id), "cycle_disposition": "pending-review",
                 "component_mode": "scripted-reference", "packet_ref": existing.fields["packet_artifact"],
                 "result_ref": existing.fields["result_artifact"], "attempt_id": attempt_id,
                 "selected_move_id": existing.fields["selected_move_id"]}
+        self._expect_cycle_revision(proof_id, expected_revision)
         scheduler = GlobalScheduler(self.view, self.store, worker_actors={
             "critic": "omega-critic", "formal-atp": "omega-formal-adapter",
             "llm-research": "omega-research-dispatch"})
-        lease = scheduler.lease_best_global_move(proof_id, ttl_seconds=15, category=category)
+        try:
+            lease = scheduler.lease_best_global_move(proof_id, ttl_seconds=15, category=category,
+                                                     expected_revision=expected_revision)
+        except ConcurrencyError as exc:
+            if expected_revision is not None and exc.reason == Reason.STALE_BASE_REVISION:
+                raise StalePrecondition("proof revision changed before selected-cycle dispatch") from exc
+            raise
         if lease is None:
+            self._expect_cycle_revision(proof_id, expected_revision)
             frontier = [item for item in scheduler.build_frontier(proof_id)
                         if category is None or item.category == category]
             disposition = "waiting-on-lease" if frontier and self.store.active_leases(proof_id) else "idle"
@@ -664,6 +686,7 @@ class OperationService:
         if record_progress:
             self.jobs.update(operation_id, {"operation_id": operation_id, "proof_id": proof_id, "phase": "leased", "selected_move_id": lease.selected_move_id})
         try:
+            self._expect_cycle_revision(proof_id, expected_revision)
             packet = compile_packet(proof_id, lease, self.view, self.artifacts)
             packet_ref = self.artifacts.put(packet)
             verify_packet(self.artifacts.get(packet_ref), lease=lease,
@@ -687,6 +710,7 @@ class OperationService:
                     "selected_move_id": lease.selected_move_id}
             # The reference worker runs in a bounded child with a minimal
             # environment. Exact bytes are saved before parsing or gate use.
+            self._expect_cycle_revision(proof_id, expected_revision)
             try:
                 worker = subprocess.run(self.critic_command, input=packet,
                     capture_output=True, timeout=self.critic_timeout_s,

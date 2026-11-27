@@ -477,7 +477,8 @@ class ReferenceReceiver:
             action = request.action
             with self._service_lock:
                 outcome = self.service._cycle(action.proof_id, operation_id,
-                    category=action.category, record_progress=False)
+                    category=action.category, record_progress=False,
+                    expected_revision=request.preconditions.expected_revision)
         elif isinstance(request.action, QueueResearchMoves):
             with self._service_lock:
                 outcome = self.service.queue_research_moves(request.action,

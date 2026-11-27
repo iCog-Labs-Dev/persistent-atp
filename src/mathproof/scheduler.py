@@ -315,18 +315,25 @@ class GlobalScheduler:
 
     def lease_best_global_move(
         self, proof_id: str, ttl_seconds: float = 600.0,
-        *, category: str | None = None,
+        *, category: str | None = None, expected_revision: int | None = None,
     ) -> Lease | None:
         """Lease the highest-ranked free move to its required worker class.
 
         Only classes with configured actors are available. An unserved class
         cannot gain a lease through an availability score. `None` means no
         currently routable move is free, never proof completion. Journal
-        revision races still raise `ConcurrencyError` from `claim_next`.
+        revision races still raise `ConcurrencyError` from `claim_best_routed`.
+        An expected revision pins the assessment before any dispatch claim;
+        the store checks that same revision atomically when issuing its lease.
         """
         if category is not None and category not in CATEGORY_WORKER_CLASS:
             raise ValueError(f"unknown frontier category {category!r}")
+        if expected_revision is not None and (type(expected_revision) is not int or expected_revision < 0):
+            raise ValueError("expected_revision must be a nonnegative integer")
         revision, frontier = self._snapshot_frontier(proof_id)
+        if expected_revision is not None and revision != expected_revision:
+            raise ConcurrencyError(Reason.STALE_BASE_REVISION,
+                f"dispatch expected revision {expected_revision}, observed {revision}")
         policies = self._policies()
         candidate_sets: list[list[RoutedLeaseCandidate]] = []
         scored_by_policy: dict[str, list[tuple[float, Candidate, str, dict[str, float]]]] = {}
