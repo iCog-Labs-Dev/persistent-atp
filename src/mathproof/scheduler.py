@@ -424,13 +424,22 @@ class GlobalScheduler:
         ttl_seconds: float = 600.0,
         *,
         actor: str,
+        categories: frozenset[str] | None = None,
     ) -> Lease | None:
         """`proof-lease-next`: select and lease the best eligible move.
 
         Returns None when no eligible move is free. A changed journal revision
         raises ConcurrencyError; the caller may retry with a fresh snapshot.
         The trusted caller supplies the actual worker's actor and class.
+        ``categories`` restricts eligibility before scoring and claiming. The
+        default retains global advisory selection for coordinator callers;
+        execution callers must pass the categories their handler can consume.
         """
+        if categories is not None and (
+            not isinstance(categories, frozenset)
+            or not categories.issubset(CATEGORY_WORKER_CLASS)
+        ):
+            raise ValueError("categories must be a frozenset of known frontier categories")
         revision, frontier = self._snapshot_frontier(proof_id)
         policies = self._policies()
         candidate_sets: list[list[RoutedLeaseCandidate]] = []
@@ -438,6 +447,8 @@ class GlobalScheduler:
         for policy in policies:
             scored = []
             for candidate in frontier:
+                if categories is not None and candidate.category not in categories:
+                    continue
                 features = self._feature_vector(candidate, worker_class)
                 priority, snapshot = policy.score(features)
                 scored.append((priority, candidate, snapshot))
@@ -681,6 +692,8 @@ class GlobalScheduler:
                 if record.fields.get("status") != ClaimStatus.PROVISIONAL.value:
                     continue
                 if self._has_favorable_verdict(view, node_id):
+                    continue
+                if self._has_current_critic_review(view, node_id, proof_id):
                     continue
                 features = self._candidate_features(
                     view, nodes, node_id, "critic-task",
@@ -981,6 +994,36 @@ class GlobalScheduler:
                 and attempt.fields.get("status")
                 in (AttemptStatus.SUPPORTED.value, AttemptStatus.CRITIC_ACCEPTED.value)
             ):
+                return True
+        return False
+
+    def _has_current_critic_review(self, view: ReadView, claim_id: str, proof_id: str) -> bool:
+        """Do not repeatedly dispatch an unchanged negative/inconclusive review.
+
+        The fingerprint covers dependencies and evidence links as well as the
+        target argument. A changed source or an incomplete comparison allows
+        a new review; operational journal revisions alone do not trigger one.
+        """
+        from context_compiler.critic import resolve_critic_task
+        from context_compiler.errors import ContextValidationError
+        from context_compiler.snapshot import ProofSnapshot
+
+        for edge in view.edges_to(claim_id, "REVIEWS_CLAIM"):
+            attempt = view.node(edge.src_id)
+            if attempt is None or attempt.label != "Attempt":
+                continue
+            fields = attempt.fields
+            count = fields.get("review_source_count")
+            if (fields.get("worker_class") != WorkerClass.CRITIC.value
+                    or fields.get("status") not in {AttemptStatus.REFUTED.value, AttemptStatus.PENDING.value}
+                    or type(count) is not int or count <= 0):
+                continue
+            revision = view.snapshot(proof_id)[0]
+            try:
+                current = resolve_critic_task(ProofSnapshot(proof_id, revision, view), claim_id, max_nodes=count)
+            except ContextValidationError:
+                continue
+            if fields.get("reviewed_input_hash") == current.input_hash:
                 return True
         return False
 

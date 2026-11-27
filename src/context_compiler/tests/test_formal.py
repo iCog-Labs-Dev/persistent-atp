@@ -165,6 +165,31 @@ class FormalCompilerTests(unittest.TestCase):
         self.assertEqual(req["budget"], {"max_steps": 500, "wall_clock_ms": 60000})
         self.assertEqual(req["goal_text"], "P n")
 
+    def test_ordered_local_hypotheses_survive_packet_and_wire_request(self):
+        hypotheses = ["n : Nat", "h : n > 0", "hn : P n"]
+        body = {**base_bodies()[ROOT], "hypotheses": hypotheses}
+        compilation = compile_formal(*make({ROOT: body}))
+        envelope = json.loads(compilation.packet.content)
+        self.assertEqual(compilation.payload.root_state["hypotheses"], hypotheses)
+        self.assertEqual(compilation.payload.to_schema_dict()["hypotheses"], hypotheses)
+        self.assertEqual(envelope["request"]["hypotheses"], hypotheses)
+        self.assertEqual(envelope["context"]["root_state"]["hypotheses"], hypotheses)
+        self.assertEqual(validate_schema("formal-search-request", envelope["request"]), [])
+
+    def test_explicit_empty_hypotheses_are_distinct_from_unspecified_context(self):
+        unspecified = compile_formal(*make())
+        explicit = compile_formal(*make({ROOT: {**base_bodies()[ROOT], "hypotheses": []}}))
+        self.assertNotIn("hypotheses", unspecified.payload.to_schema_dict())
+        self.assertEqual(explicit.payload.to_schema_dict()["hypotheses"], [])
+        self.assertNotEqual(unspecified.packet_digest, explicit.packet_digest)
+
+    def test_malformed_hypotheses_are_rejected_without_truncation_or_coercion(self):
+        for hypotheses in (None, "h : True", {"h": "True"}, [""], [1], ["h : True", None]):
+            with self.subTest(hypotheses=hypotheses):
+                body = {**base_bodies()[ROOT], "hypotheses": hypotheses}
+                with self.assertRaises(ContextValidationError):
+                    compile_formal(*make({ROOT: body}))
+
     def test_schema_request_validates(self):
         if validate_schema is None:
             self.skipTest("mathproof.schemas not importable")

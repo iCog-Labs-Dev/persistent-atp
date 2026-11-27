@@ -237,3 +237,21 @@ def test_cross_proof_research_move_is_not_dispatched():
     view.add_node("p2/rm-1", "ResearchMove", {"status": "queued"})
     view.add_edge("PROPOSES", "p1/rs-1", "p2/rm-1", "p1/e-1")
     assert GlobalScheduler(view, JournalStore()).build_frontier("p1") == []
+
+
+@pytest.mark.parametrize("categories", [frozenset({"unknown"}), {"critic-task"}, "critic-task"])
+def test_invalid_category_filter_does_not_issue_a_lease(categories):
+    store = JournalStore()
+    with pytest.raises(ValueError, match="known frontier categories"):
+        GlobalScheduler(claims(), store).lease_next(
+            "p1", "critic", actor="critic", categories=categories,
+        )
+    assert store.read_lease_events("p1") == []
+
+
+def test_empty_or_unavailable_category_is_idle_without_fallback():
+    store = JournalStore()
+    scheduler = GlobalScheduler(claims(), store)
+    for categories in (frozenset(), frozenset({"formal-run"})):
+        assert scheduler.lease_next("p1", "formal-atp", actor="atp", categories=categories) is None
+    assert store.read_lease_events("p1") == []

@@ -1,21 +1,37 @@
-# Persistent Knowledge Mining
+# Persistent ATP
 
-**A durable, race-safe metagraph memory system for long-horizon automated theorem proving.**
+This checkout combines the shared proof-system foundation with lease-bound scheduler dispatch.
 
----
+Persistent ATP is a Python research prototype for long-running automated theorem proving. It stores research claims, formal proof states, tactic branches, reviews, and provenance across search sessions. Workers propose graph changes; a deterministic commit gate decides what becomes durable state.
 
-## Description
+The reference write path is:
 
-This prototype introduces persistence into the theorem-proving search loop. It extends the existing symbolic knowledge infrastructure into a **MORK-backed PeTTa metagraph** that maintains research strategy, formal proof states, statement alignment, and provenance across long-running proof search sessions — rather than losing this context between runs, as the baseline did.
+```text
+worker result → Proposal → CommitGate validation → hash-chained SQLite journal
+                                               → MORK graph projection (when configured)
+```
 
-Writes to the knowledge base go through a **deterministic commit gate** and an **append-only journal**, ensuring every modification is traceable, reproducible, and protected from unauthorized direct mutation.
+The journal is authoritative. Leases and scheduling events are audited separately from the proof hash chain. The gate can project committed events into MORK and catch up the graph after an interrupted projection.
 
-For this early prototype phase, the system is built on a contemporary off-the-shelf database to keep development pace steady, with a path toward the full MORK/PeTTa-native backend as the design matures.
+## Features
+
+- **Deterministic commits:** Typed graph operations, schema and status validation, worker authority checks, base-revision checks, fenced leases, typed rejections, and an append-only SHA-256 journal (`src/commit_gate/`).
+- **Live MORK projection:** A proof-scoped graph view backed by `libmork_ffi.so`, an event projector, and journal-to-graph catch-up after a restart (`mork/backend/`, `mork/projector/`). The FFI is an optional runtime dependency.
+- **Formal proof graph:** Exact formal states are OR nodes; a tactic application requires *every* Lean-produced child goal. Failed tactics retain diagnostics and cannot close a state (`src/mathproof/`, `schemas/`).
+- **Global scheduler:** Ranks research moves, formal targets, critic tasks, and obstructions from committed state. `lease_next` grants work atomically under contention with actor, revision, and fencing checks (`src/mathproof/scheduler.py`).
+- **Formal ATP boundary:** Schema-validated HTTP providers and an optional maths-ai/Pantograph/Lean adapter share the formal-search contract. `FakeFormalATP` supports local tests (`src/mathproof/`).
+- **Lease-bound dispatch:** Research, critic review, and prepared formal work use the shared context compiler, explicit worker handlers, and gate-only result commits. Context packets retain budgets, source manifests, and exact revision/lease identity (`src/context_compiler/`, `src/mathproof/cycle.py`).
+- **Critic reviews:** Bounded claim/dependency/evidence packets, replaceable review backends, validated verdicts, and journalled explanations and provenance. Unchanged negative or inconclusive reviews are not repeatedly dispatched (`src/mathproof/critic.py`).
+- **Statement alignment:** Informal claims and Lean declarations remain separate. Reviewers produce alignment records, but a model review alone cannot establish a formal proof (`src/alignment/`).
+- **Content-addressed artifacts:** A PostgreSQL store can save exact bytes under `sha256:` identifiers; its schema is applied explicitly (`src/artifacts/`).
+- **MORK tooling:** MeTTa query rules, a file projector, and a proof visualizer live under `mork/`.
+
+The dispatch cycle requires configured worker handlers. Formal-run preparation and continuation, obstruction-consumer policy, and an OmegaClaw agent service remain separate integrations. Heuristic scores, LLM reviews, and fake ATP output do not count as Lean verification. Formal promotion requires the gate's replay and alignment checks; a deployment must supply independent Lean replay before treating certificates as verified.
 
 ## Context compilation
 
 The context compilation subsystem builds deterministic, budgeted context
-packets for formal ATP, research, and obstruction-analysis tasks. See the
+packets for formal ATP, research, critic review, and obstruction-analysis tasks. See the
 [context compiler guide](src/context_compiler/README.md) for its architecture,
 end-to-end usage, selection behavior, outputs, and current integration
 boundaries.
@@ -654,3 +670,10 @@ managed tasks without model calls, intake metadata and recovery checks without
 the optional formal provider, lost admission replies and real WebSocket reconnection
 after a lost final acknowledgment. Live trained-search acceptance remains a
 separate check.
+
+## Critic context and dispatch
+
+The shared lease-bound context runtime supports bounded critic reviews through
+`mathproof.critic.CriticHandler` and an explicitly configured LLM backend.
+Reviews retain packet provenance and pass the commit gate; they do not establish
+Lean verification. See the [context compiler guide](src/context_compiler/README.md).

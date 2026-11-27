@@ -30,6 +30,7 @@ class PacketKind(StrEnum):
     RESEARCH = "research"
     FORMAL = "formal"
     FORMALIZATION = "formalization"
+    CRITIC = "critic"
     OBSTRUCTION = "obstruction"
 
 

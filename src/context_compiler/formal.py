@@ -164,6 +164,13 @@ def _require_positive(name: str, value: object) -> int:
     return value
 
 
+def _root_hypotheses(value: object) -> list[str]:
+    """Preserve every ordered local declaration; malformed context fails closed."""
+    if not isinstance(value, (list, tuple)):
+        raise ContextValidationError("root state hypotheses must be a list or tuple")
+    return [_require_str("root state hypothesis", entry) for entry in value]
+
+
 def _str_list(name: str, value: object) -> tuple[str, ...]:
     if value is None:
         return ()
@@ -391,6 +398,8 @@ class FormalRequestPayload:
             "environment_hash": self.environment["environment_hash"],
             "goal_text": self.root_state["goal_text"],
         }
+        if protocol_version == 1 and "hypotheses" in self.root_state:
+            request["hypotheses"] = _root_hypotheses(self.root_state["hypotheses"])
         if self.corpus_manifest:
             request["corpus_manifest"] = dict(self.corpus_manifest)
         if self.model_bundle:
@@ -1123,6 +1132,8 @@ def compile_formal(
         "semantic_signature": root_body["semantic_signature"],
         "source_hash": root.ref.content_hash,
     }
+    if "hypotheses" in root_body:
+        root_state["hypotheses"] = _root_hypotheses(root_body["hypotheses"])
     for optional_key in (
         "hypotheses",
         "kind",
