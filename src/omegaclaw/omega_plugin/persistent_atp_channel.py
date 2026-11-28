@@ -10,7 +10,7 @@ import sys
 
 def _bridge():
     bridge = sys.modules.get("omega_persistent_atp_bridge")
-    return bridge if bridge is not None and bridge._enabled else None
+    return bridge if getattr(bridge, "_enabled", False) else None
 
 
 def _source(url):
@@ -100,7 +100,7 @@ def flush(send, url):
 
 def flush_connected():
     channel = sys.modules.get("wschat")
-    if channel is not None and channel._connected:
+    if getattr(channel, "_connected", False):
         flush(channel._send_json, channel._ws_url)
 
 

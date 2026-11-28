@@ -201,8 +201,12 @@ def take_completed():
         # Channel I/O is bounded and runs off the MeTTa loop thread.
         import sys
         channel = sys.modules.get("persistent_atp_channel")
-        if channel is not None:
-            _submit("task-delivery", channel.flush_connected)
+        # Import publishes the module before executing its body. Startup may
+        # heartbeat concurrently with that import, especially on task recovery.
+        # Leave durable delivery pending until the hook has finished loading.
+        flush_connected = getattr(channel, "flush_connected", None)
+        if callable(flush_connected):
+            _submit("task-delivery", flush_connected)
     with _lock:
         errors = _errors[:]
         _errors.clear()

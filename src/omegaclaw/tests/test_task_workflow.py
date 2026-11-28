@@ -1280,6 +1280,39 @@ def ready_channel_replies(module, adapter, url, count):
     return tasks
 
 
+def test_recovery_heartbeat_defers_delivery_until_channel_import_finishes(channel, task_host, monkeypatch):
+    module, bridge = channel
+    adapter, _, _ = task_host
+    url = 'ws://server/recovery'
+    task = ready_channel_replies(module, adapter, url, 1)[0]
+    monkeypatch.setitem(sys.modules, 'persistent_atp_channel', types.ModuleType('persistent_atp_channel'))
+    bridge._last_poll = 0
+    bridge.take_completed()
+    retained = adapter.state.snapshot()['tasks'][task['id']]
+    assert retained['delivery']['attempts'] == 0
+    assert retained['delivery']['message_id'] == task['delivery']['message_id']
+
+    frames = []
+    monkeypatch.setitem(sys.modules, 'persistent_atp_channel', module)
+    monkeypatch.setitem(sys.modules, 'wschat', types.SimpleNamespace(
+        _connected=True, _send_json=frames.append, _ws_url=url, _ws_token=''))
+    deadline = time.monotonic() + 3
+    while not frames and time.monotonic() < deadline:
+        bridge._last_poll = 0
+        bridge.take_completed()
+        time.sleep(.01)
+    assert len(frames) == 1
+    assert frames[0]['client_seq'] == task['delivery']['message_id']
+
+
+def test_channel_hooks_tolerate_other_modules_still_initializing(channel, monkeypatch):
+    module, _ = channel
+    monkeypatch.setitem(sys.modules, 'omega_persistent_atp_bridge', types.ModuleType('omega_persistent_atp_bridge'))
+    assert module.model_suspended() is False
+    monkeypatch.setitem(sys.modules, 'wschat', types.ModuleType('wschat'))
+    module.flush_connected()
+
+
 @pytest.mark.parametrize('failure_index', [0, 1])
 @pytest.mark.parametrize('send_error', [OSError, RuntimeError])
 def test_failed_send_preserves_unsent_replies_retry_allowance(channel, task_host, failure_index, send_error):
