@@ -1,0 +1,108 @@
+name: release-acceptance
+
+on:
+  workflow_dispatch:
+    inputs:
+      include_live:
+        description: Run credential-dependent live refinement and crash recovery
+        type: boolean
+        default: false
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: persistent-atp-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  storage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:15
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: test_db
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready --health-interval 5s
+          --health-timeout 5s --health-retries 12
+    env:
+      PYTHON_DOTENV_DISABLED: "1"
+      OMEGA_PERSISTENCE_REQUIRED: "1"
+      ARTIFACT_TEST_DB_URL: postgresql://postgres:postgres@localhost:5432/test_db
+      ARTIFACT_DB_URL: postgresql://postgres:postgres@localhost:5432/test_db
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: astral-sh/setup-uv@v4
+      - run: uv sync --locked --extra dev --extra persistence
+      - name: Require actual storage and commit-gate executions
+        run: |
+          uv run --locked --extra dev --extra persistence python scripts/required-tests.py \
+            --require src/artifacts/tests/test_store.py --minimum src/artifacts/tests/test_store.py=15 \
+            --require src/artifacts/tests/test_schema.py --minimum src/artifacts/tests/test_schema.py=3 \
+            --require src/artifacts/tests/test_integration_with_commit_gate.py \
+            --minimum src/artifacts/tests/test_integration_with_commit_gate.py=1 \
+            --report .runs/release/storage.json -- -q src/artifacts/tests
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: release-storage-${{ github.sha }}
+          path: .runs/release
+          if-no-files-found: error
+          retention-days: 30
+
+  native-and-live:
+    # Provision this runner with Linux amd64 + AES/SSE2, Docker Compose,
+    # at least 16 GiB RAM and sufficient disk for pinned Lean/Mathlib builds.
+    runs-on: [self-hosted, linux, x64, persistent-atp-native]
+    timeout-minutes: 180
+    env:
+      PYTHON_DOTENV_DISABLED: "1"
+      PERSISTENT_ATP_RELEASE_RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
+      COMPOSE_PROJECT_NAME: atp-acceptance-release-${{ github.run_id }}-${{ github.run_attempt }}
+      PERSISTENT_ATP_DB_PASSWORD: ${{ secrets.PERSISTENT_ATP_ACCEPTANCE_DB_PASSWORD }}
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: astral-sh/setup-uv@v4
+      - run: uv sync --locked --extra dev
+      - name: Record exact source identity and explicit live status
+        env:
+          INCLUDE_LIVE: ${{ inputs.include_live }}
+        run: |
+          mkdir -p .runs/release
+          uv run --locked --extra dev persistent-atp-runtime --manifest deploy/runtime-manifest.json \
+            --root . source-identity --output .runs/release/source.json
+          uv run --locked --extra dev python -c 'import json,os; from pathlib import Path; Path(".runs/release/live-status.json").write_text(json.dumps({"execution_status":"requested" if os.environ["INCLUDE_LIVE"]=="true" else "not-requested","release_qualified":False}))'
+      - name: Build validated native inputs and require native and controlled reuse coverage
+        run: uv run --locked --extra dev bash scripts/release-native-acceptance.sh .runs/release/native
+      - name: Run required live refinement and deployed recovery
+        if: inputs.include_live
+        env:
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+        run: |
+          uv run --locked --extra dev python -c 'import json; from pathlib import Path; Path(".runs/release/live-status.json").write_text(json.dumps({"execution_status":"started","release_qualified":False}))'
+          bash scripts/release-live-acceptance.sh .runs/release/live
+          uv run --locked --extra dev python -c 'import json; from pathlib import Path; Path(".runs/release/live-status.json").write_text(json.dumps({"execution_status":"passed","release_qualified":False,"separate_machine_qualification":"pending"}))'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: release-native-${{ github.sha }}
+          path: .runs/release
+          if-no-files-found: error
+          retention-days: 30

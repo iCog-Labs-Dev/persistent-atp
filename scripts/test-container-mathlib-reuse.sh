@@ -32,5 +32,5 @@ p["environment_hash"]=content_hash({"environment_id":p["environment_id"],"manife
 validate_profile(p)
 Path(os.environ["OMEGA_TEST_REUSE_ENVIRONMENT"]).write_bytes(canonical_json(p))
 scope="src/omegaclaw/tests/test_mathlib_reuse_integration.py"
-raise SystemExit(subprocess.call([sys.executable,"/workspace/required-tests.py","--require",scope,
+raise SystemExit(subprocess.call([sys.executable,"/workspace/required-tests.py","--require",scope,"--minimum",scope+"=5",
  "--report","/evidence/controlled-reuse-coverage.json","--","-q","--tb=short","-p","no:cacheprovider",scope]))'

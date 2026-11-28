@@ -32,3 +32,24 @@ def test_optional_skips_do_not_disable_required_coverage(tmp_path):
         "--report", str(tmp_path / "coverage.json"), "--", "-q"],
         cwd=tmp_path, capture_output=True, text=True, timeout=15)
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize('minimum,expected', [(1, True), (2, False)])
+def test_required_minimum_rejects_accidentally_narrow_selection(tmp_path, minimum, expected):
+    (tmp_path / 'test_required.py').write_text('def test_first(): pass\ndef test_second(): pass\n')
+    report = tmp_path / 'coverage.json'
+    result = subprocess.run([sys.executable, str(RUNNER), '--require', 'test_required.py',
+        '--minimum', 'test_required.py=' + str(minimum), '--report', str(report), '--', '-q', '-k', 'first'],
+        cwd=tmp_path, capture_output=True, text=True, timeout=15)
+    assert (result.returncode == 0) is expected
+    data = json.loads(report.read_text())
+    assert data['minimums']['test_required.py'] == minimum
+    assert data['executed']['test_required.py'] == 1
+
+
+def test_expected_failure_is_not_required_execution(tmp_path):
+    (tmp_path / 'test_required.py').write_text('import pytest\n@pytest.mark.xfail\ndef test_x(): assert False\n')
+    result = subprocess.run([sys.executable, str(RUNNER), '--require', 'test_required.py',
+        '--report', str(tmp_path / 'coverage.json'), '--', '-q'],
+        cwd=tmp_path, capture_output=True, text=True, timeout=15)
+    assert result.returncode != 0

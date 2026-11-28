@@ -8,7 +8,7 @@ try:
     fault = json.loads((directory / 'replay-delivery-fault.json').read_text())
     report = json.loads((directory / 'report.json').read_text())
     provider = json.loads((directory / 'provider-after-fault.json').read_text())
-    replay = fault['response']
+    replay = fault['response'].get('receipt', fault['response'])
     assert replay['status'] == 'verified'
     assert fault['request']['run_id'] == replay['run_id']
     assert len(provider['runs']) == len(provider['attempts']) == len(provider['replays']) == 1

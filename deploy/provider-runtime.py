@@ -105,7 +105,7 @@ def main():
             database.row_factory = sqlite3.Row
             database.execute('PRAGMA query_only=1')
             print(json.dumps({name: [dict(row) for row in database.execute('SELECT * FROM ' + name)]
-                for name in ('runs', 'attempts', 'replays')}, sort_keys=True))
+                for name in ('runs', 'attempts', 'replays', 'replay_operations')}, sort_keys=True))
         return
     if args.command == 'probe':
         with urllib.request.urlopen('http://127.0.0.1:8000/ready', timeout=5) as response:
@@ -119,10 +119,12 @@ def main():
             'MATHS_AI_FROZEN_PANTOGRAPH': '/opt/atp/native/pantograph',
             'MATHS_AI_FROZEN_IMPORTS': 'Init,Mathlib', 'MATHS_AI_CONSTRUCTION_REQUIRED': '1'}
         scopes = ['maths_ai/accepted_gnn/tests/test_constructed_actions.py',
-            'maths_ai/formal/tests/test_constructed_native.py', 'maths_ai/formal/tests/test_frozen_native.py']
+            'maths_ai/formal/tests/test_constructed_native.py', 'maths_ai/formal/tests/test_frozen_native.py',
+            'maths_ai/formal/tests/test_replay_receipts.py']
         command = [sys.executable, '/opt/atp/required-tests.py']
         for scope in scopes:
-            command.extend(['--require', scope])
+            minimum = 6 if scope.endswith('test_replay_receipts.py') else 2
+            command.extend(['--require', scope, '--minimum', scope + '=' + str(minimum)])
         command.extend(['--report', '/evidence/native-provider-coverage.json', '--', '-q', '--tb=short', '-p', 'no:cacheprovider', *scopes])
         os.chdir('/opt/atp/provider')
         os.execvpe(sys.executable, command, env)

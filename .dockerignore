@@ -30,8 +30,10 @@
 !fixtures/formal_v2/
 !fixtures/formal_v2/**
 !scripts/
-!scripts/required-tests.py
-!scripts/build-native-runtime.py
+!scripts/**
+!.github/
+!.github/workflows/
+!.github/workflows/**
 **/__pycache__
 **/*.pyc
 **/.git
@@ -40,3 +42,5 @@
 **/*.egg-info
 **/.pytest_cache
 **/.runs
+**/build
+**/dist

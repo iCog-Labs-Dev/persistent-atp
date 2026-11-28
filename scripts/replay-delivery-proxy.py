@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import socket
 import threading
+import time
 import urllib.error
 import urllib.request
 
@@ -18,6 +19,9 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
+        if self.path.startswith('/formal-replays/') and os.environ.get('REPLAY_LEGACY_CONTROL') == '1':
+            self.send_error(404)
+            return
         if self.path == '/proxy-health':
             self.send_response(200)
             self.end_headers()
@@ -26,6 +30,9 @@ class Handler(BaseHTTPRequestHandler):
         self.forward()
 
     def do_POST(self):
+        self.forward()
+
+    def do_PUT(self):
         self.forward()
 
     def forward(self):
@@ -46,10 +53,12 @@ class Handler(BaseHTTPRequestHandler):
         with upstream:
             raw, status = upstream.read(), upstream.code
             response_headers = list(upstream.headers.items())
-        if self.command == 'POST' and self.path == '/formal-replay' and status == 200:
+        if ((self.command == 'POST' and self.path == '/formal-replay')
+                or (self.command == 'PUT' and self.path.startswith('/formal-replays/'))) and status == 200:
             response = json.loads(raw)
             with lock:
-                if response.get('status') == 'verified' and not receipt.exists():
+                verdict = response.get('receipt', response)
+                if verdict.get('status') == 'verified' and not receipt.exists():
                     evidence = {'fault': 'verified-replay-response-lost-after-provider-commit',
                         'request': json.loads(body), 'response': response,
                         'response_sha256': hashlib.sha256(raw).hexdigest()}
@@ -59,6 +68,7 @@ class Handler(BaseHTTPRequestHandler):
                         stream.flush()
                         os.fsync(stream.fileno())
                     temporary.replace(receipt)
+                    time.sleep(float(os.environ.get('REPLAY_FAULT_HOLD_SECONDS', '0')))
                     self.close_connection = True
                     self.connection.shutdown(socket.SHUT_RDWR)
                     self.connection.close()
