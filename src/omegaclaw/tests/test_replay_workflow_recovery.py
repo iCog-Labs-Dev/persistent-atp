@@ -231,7 +231,8 @@ def test_public_preflight_refusal_retries_same_allowance_without_a_replacement_r
         receiver.close(); service.close(); provider.db.close()
 
 
-def test_public_receipt_observation_attempts_are_bounded(tmp_path, monkeypatch):
+@pytest.mark.parametrize('lookup', ['initial', 'after-replay'])
+def test_public_receipt_observation_attempts_are_bounded(tmp_path, monkeypatch, lookup):
     import asyncio
     import omegaclaw.receiver as module
     service, provider, _, _ = setup(tmp_path, monkeypatch)
@@ -240,7 +241,8 @@ def test_public_receipt_observation_attempts_are_bounded(tmp_path, monkeypatch):
     observe = provider.transport
     provider.lose_reply = True
     def transport(self, method, path, *args, **kwargs):
-        if method == 'GET' and path.startswith('/formal-replays/') and provider.db.execute('SELECT COUNT(*) FROM original').fetchone()[0]:
+        if method == 'GET' and path.startswith('/formal-replays/') and (
+                lookup == 'initial' or provider.db.execute('SELECT COUNT(*) FROM original').fetchone()[0]):
             raise MathsAIAPIError('lookup unavailable', status_code=503)
         return observe(self, method, path, *args, **kwargs)
     monkeypatch.setattr(MathsAIHTTPFormalATP, '_transport', transport)
@@ -251,7 +253,7 @@ def test_public_receipt_observation_attempts_are_bounded(tmp_path, monkeypatch):
         assert final.result['error_code'] == 'FORMAL_REPLAY_RECONCILIATION_REQUIRED'
         assert final.result['execution_settled'] is None
         assert receiver._db.execute('SELECT replay_observations FROM requests').fetchone()[0] == 2
-        assert provider.db.execute('SELECT COUNT(*) FROM original').fetchone()[0] == 1
+        assert provider.db.execute('SELECT COUNT(*) FROM original').fetchone()[0] == (0 if lookup == 'initial' else 1)
     finally:
         receiver.close(); service.close(); provider.db.close()
 
@@ -273,7 +275,8 @@ def test_saved_full_receipt_can_settle_while_provider_is_offline(tmp_path, monke
         service.close(); provider.db.close()
 
 
-def test_public_pending_observation_resumes_automatically_without_resubmission(tmp_path, monkeypatch):
+@pytest.mark.parametrize('lookup', ['initial', 'after-replay'])
+def test_public_pending_observation_resumes_automatically_without_resubmission(tmp_path, monkeypatch, lookup):
     import asyncio
     from omegaclaw.receiver import ReferenceReceiver
     import omegaclaw.receiver as module
@@ -288,7 +291,8 @@ def test_public_pending_observation_resumes_automatically_without_resubmission(t
     observe = provider.transport
     failures = [1]
     def transport(self, method, path, *args, **kwargs):
-        if failures[0] and method == 'GET' and path.startswith('/formal-replays/') and provider.db.execute('SELECT COUNT(*) FROM original').fetchone()[0]:
+        if failures[0] and method == 'GET' and path.startswith('/formal-replays/') and (
+                lookup == 'initial' or provider.db.execute('SELECT COUNT(*) FROM original').fetchone()[0]):
             failures[0] -= 1
             raise MathsAIAPIError('temporary receipt lookup failure', status_code=503)
         return observe(self, method, path, *args, **kwargs)
@@ -307,6 +311,115 @@ def test_public_pending_observation_resumes_automatically_without_resubmission(t
         assert sum(method == 'PUT' for method, _ in provider.calls) == 1
     finally:
         receiver.close(); service.close(); provider.db.close()
+
+
+@pytest.mark.parametrize('failure', ['http-503', 'timeout', 'socket', 'process-interruption'])
+def test_initial_replay_probe_recovers_with_original_identity_after_restart(tmp_path, monkeypatch, failure):
+    import asyncio
+    from omegaclaw.receiver import ReferenceReceiver
+    service, provider, _, config = setup(tmp_path, monkeypatch)
+    receiver, request, admission, job = public_request(service, monkeypatch)
+    observe = provider.transport
+    failures = [1]
+    def transport(self, method, path, *args, **kwargs):
+        if failures[0] and method == 'GET' and path.startswith('/formal-replays/'):
+            failures[0] -= 1
+            if failure == 'process-interruption':
+                raise SystemExit('receiver dies during the first read-only replay probe')
+            if failure == 'http-503':
+                raise MathsAIAPIError('temporary first probe failure', status_code=503)
+            if failure == 'timeout':
+                raise MathsAIAPIError('temporary first probe timeout', code='FORMAL_TRANSPORT_TIMEOUT')
+            raise OSError('temporary first probe connection failure')
+        return observe(self, method, path, *args, **kwargs)
+    monkeypatch.setattr(MathsAIHTTPFormalATP, '_transport', transport)
+    try:
+        if failure == 'process-interruption':
+            with pytest.raises(SystemExit): receiver._execute(admission.operation_ref.operation_id)
+        else:
+            receiver._execute(admission.operation_ref.operation_id)
+        pending = asyncio.run(receiver.get_operation(admission.operation_ref))
+        assert pending.lifecycle == 'running'
+        saved = service.jobs.formal_state(job['operation_id'])
+        assert saved['replay_probe_pending'] is True
+        assert saved['replay_request']['budget'] == {'max_steps': 20, 'wall_clock_ms': 5000}
+        assert provider.db.execute('SELECT COUNT(*) FROM original').fetchone()[0] == 0
+        assert not any(method in {'PUT', 'POST'} for method, _ in provider.calls)
+    finally:
+        receiver.close(); service.close()
+    service = OperationService(tmp_path/'receiver', formal_config=config)
+    receiver = ReferenceReceiver(service)
+    try:
+        assert asyncio.run(receiver.submit(request)).operation_ref == admission.operation_ref
+        receiver._execute(admission.operation_ref.operation_id)
+        final = asyncio.run(receiver.get_operation(admission.operation_ref))
+        assert final.lifecycle == 'succeeded' and final.result['execution_settled'] is True
+        assert final.result['claim_status'] == 'lean-verified'
+        resumed = service.jobs.formal_state(job['operation_id'])
+        for field in ('replay_request', 'replay_lease', 'deadline'):
+            assert resumed[field] == saved[field]
+        assert resumed['replay_probe_pending'] is False
+        assert provider.db.execute('SELECT COUNT(*) FROM original').fetchone()[0] == 1
+        assert sum(method == 'PUT' for method, _ in provider.calls) == 1
+    finally:
+        receiver.close(); service.close(); provider.db.close()
+
+
+@pytest.mark.parametrize('lost_reply', [False, True])
+def test_initial_probe_404_preserves_legacy_replay_and_uncertain_delivery_barrier(tmp_path, monkeypatch, lost_reply):
+    from omegaclaw.formal_runtime import ReplayReconciliationRequired
+    service, provider, operation, _ = setup(tmp_path, monkeypatch)
+    observe = provider.transport
+    posts = []
+    def transport(self, method, path, data=None, **kwargs):
+        if method == 'GET' and path.startswith('/formal-replays/'):
+            raise MathsAIAPIError('provider lacks replay-operation endpoint', status_code=404)
+        if method == 'POST' and path == '/formal-replay':
+            posts.append(deepcopy(data))
+            if lost_reply:
+                raise MathsAIAPIError('legacy replay ran but its response was lost')
+            return attestation(provider.request, provider.snapshot)
+        return observe(self, method, path, data, **kwargs)
+    monkeypatch.setattr(MathsAIHTTPFormalATP, '_transport', transport)
+    try:
+        if lost_reply:
+            for _ in range(2):
+                with pytest.raises(ReplayReconciliationRequired):
+                    service.formal.run(operation, 'example', 'example/c-1', {'max_steps':100, 'wall_clock_ms':45000})
+            assert service.view.node('example/c-1').fields['status'] == 'provisional'
+        else:
+            result = service.formal.run(operation, 'example', 'example/c-1', {'max_steps':100, 'wall_clock_ms':45000})
+            assert result['claim_status'] == 'lean-verified'
+        assert len(posts) == 1
+        assert posts[0]['budget'] == {'max_steps':20, 'wall_clock_ms':5000}
+    finally:
+        service.close(); provider.db.close()
+
+
+@pytest.mark.parametrize('legacy', [False, True])
+def test_cancellation_during_initial_probe_releases_lease_without_dispatch(tmp_path, monkeypatch, legacy):
+    service, provider, operation, _ = setup(tmp_path, monkeypatch)
+    observe = provider.transport
+    stopped = [False]
+    def transport(self, method, path, data=None, **kwargs):
+        if path.startswith('/formal-replays/'):
+            assert method == 'GET', 'Cancellation must not dispatch a replay'
+            stopped[0] = True
+            if legacy:
+                raise MathsAIAPIError('provider lacks replay-operation endpoint', status_code=404)
+        assert path != '/formal-replay', 'Cancellation must not dispatch a legacy replay'
+        return observe(self, method, path, data, **kwargs)
+    monkeypatch.setattr(MathsAIHTTPFormalATP, '_transport', transport)
+    try:
+        outcome = service.formal.run(operation, 'example', 'example/c-1', {'max_steps':100, 'wall_clock_ms':45000},
+            cancelled=lambda: stopped[0])
+        assert outcome['lifecycle'] == 'cancelled'
+        assert service.jobs.formal_state(operation)['phase'] == 'replay-not-started'
+        assert provider.db.execute('SELECT COUNT(*) FROM original').fetchone()[0] == 0
+        assert not service.store.active_leases('example')
+        assert service.view.node('example/c-1').fields['status'] == 'provisional'
+    finally:
+        service.close(); provider.db.close()
 
 
 @pytest.mark.parametrize('boundary', ['released-lease', 'observation-deadline'])

@@ -288,10 +288,12 @@ class FormalWorkflow:
             self._save(operation, state)
         return receipt
 
-    def _observe_replay(self, client, payload):
+    def _observe_replay(self, client, payload, *, allow_legacy=False):
         try:
             return client.replay_operation(payload)
         except FormalV2Error as error:
+            if allow_legacy and error.status_code == 404:
+                return None
             if (error.status_code is not None and error.status_code >= 500
                     or error.code in {'FORMAL_TRANSPORT_TIMEOUT', 'FORMAL_TRANSPORT_ERROR'}):
                 raise ReplayObservationPending() from error
@@ -578,20 +580,26 @@ class FormalWorkflow:
                 if not state.get('replay_request'):
                     payload = independent.prepare_replay(canonical['certificate'], result['environment_hash'],
                         max_steps=state['replay_steps'], wall_clock_ms=state['replay_wall_clock_ms'])
-                    try:
-                        independent.replay_operation(payload)
-                    except FormalV2Error as error:
-                        if error.status_code != 404:
-                            raise
-                    else:
-                        state['replay_request'] = payload
-                state['phase'] = 'replay-started'
-                self._save(operation, state)
+                    # The first capability probe is read-only, but can fail or
+                    # be interrupted too. Retain its intent and original lease
+                    # before I/O so the same bounded observer can resume it.
+                    state.update(replay_request=payload, replay_probe_pending=True, phase='replay-started')
+                    self._save(operation, state)
+                if state.get('replay_probe_pending'):
+                    probe = self._observe_replay(independent, state['replay_request'], allow_legacy=True)
+                    state['replay_probe_pending'] = False
+                    if probe is None:
+                        # Only a confirmed missing endpoint permits the legacy
+                        # POST. Save its uncertainty barrier before dispatch.
+                        state.pop('replay_request')
+                    self._save(operation, state)
                 if state.get('replay_request'):
                     original = self._observe_replay(independent, state['replay_request'])
                     if original['status'] == 'not-started':
                         if cancelled():
                             state['phase'] = 'replay-not-started'
+                            with service.lock:
+                                self._release(SimpleNamespace(**state['replay_lease']))
                             self._save(operation, state)
                             return self._report(state, lifecycle='cancelled')
                         self._authorize_replay_start(state)
@@ -607,6 +615,12 @@ class FormalWorkflow:
                     state['receipt'] = original['receipt']
                     state['replay_operation_artifact'] = _Artifacts(service).put(canonical_json(original))
                 else:
+                    if cancelled():
+                        state['phase'] = 'replay-not-started'
+                        with service.lock:
+                            self._release(SimpleNamespace(**state['replay_lease']))
+                        self._save(operation, state)
+                        return self._report(state, lifecycle='cancelled')
                     self._authorize_replay_start(state)
                     try:
                         state['receipt'] = independent.replay_attestation(canonical['certificate'], result['environment_hash'],
