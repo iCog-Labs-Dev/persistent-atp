@@ -44,7 +44,7 @@ RUN --mount=type=cache,target=/root/.cache/uv python deploy/build-assets.py prov
 
 FROM build-base AS source-identity
 COPY . /build/
-RUN python -m omegaclaw.deployment_manifest --manifest deploy/runtime-manifest.json --root /build source-identity --output /opt/atp/runtime-source.json
+RUN mkdir -p /opt/atp && python -m omegaclaw.deployment_manifest --manifest deploy/runtime-manifest.json --root /build source-identity --output /opt/atp/runtime-source.json
 
 FROM ${PROVIDER_BASE} AS assets
 COPY --from=source-identity /opt/atp/runtime-source.json /opt/atp/runtime-source.json
