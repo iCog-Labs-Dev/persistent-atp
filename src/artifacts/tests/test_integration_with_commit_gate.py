@@ -11,7 +11,7 @@ system will lean on.
 import os
 import unittest
 
-import psycopg
+from artifacts.tests._postgres import psycopg
 
 from artifacts.schema import apply_schema
 from artifacts.store import ArtifactStore

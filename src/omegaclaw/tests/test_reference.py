@@ -70,7 +70,7 @@ def test_reference_config_survives_plugin_layout_move(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     config, root = load_config("omegclaw/config/reference.yaml")
     assert config["workspace"] == "reference"
-    assert root == Path(__file__).resolve().parents[3] / "tmp/runs/omega-reference-service"
+    assert root == tmp_path / "tmp/runs/omega-reference-service"
 
 
 def test_o02_o06_gate_cycle_audit_restart(tmp_path):

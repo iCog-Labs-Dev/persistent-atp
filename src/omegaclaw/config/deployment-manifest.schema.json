@@ -1,0 +1,394 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "format",
+    "platform",
+    "python",
+    "sources",
+    "native",
+    "provider",
+    "assets",
+    "paths",
+    "images",
+    "inputs",
+    "bootstrap"
+  ],
+  "properties": {
+    "format": {
+      "const": "persistent-atp-runtime-v1"
+    },
+    "platform": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "os",
+        "architecture",
+        "cpu_features"
+      ],
+      "properties": {
+        "os": {
+          "const": "linux"
+        },
+        "architecture": {
+          "const": "amd64"
+        },
+        "cpu_features": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string"
+          },
+          "contains": {
+            "const": "aes"
+          }
+        }
+      }
+    },
+    "python": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "receiver",
+        "provider"
+      ],
+      "properties": {
+        "receiver": {
+          "const": "3.13"
+        },
+        "provider": {
+          "const": "3.11"
+        }
+      }
+    },
+    "sources": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "mork",
+        "mork_ffi",
+        "pathmap",
+        "mathlib",
+        "pantograph",
+        "omega"
+      ],
+      "properties": {
+        "mork": {
+          "$ref": "#/$defs/source"
+        },
+        "mork_ffi": {
+          "$ref": "#/$defs/source"
+        },
+        "pathmap": {
+          "$ref": "#/$defs/source"
+        },
+        "mathlib": {
+          "$ref": "#/$defs/source"
+        },
+        "pantograph": {
+          "$ref": "#/$defs/source"
+        },
+        "omega": {
+          "$ref": "#/$defs/source"
+        }
+      }
+    },
+    "native": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "rust_toolchain",
+        "rustc_version",
+        "rustflags",
+        "cargo_lock",
+        "lean_toolchain"
+      ],
+      "properties": {
+        "rust_toolchain": {
+          "type": "string",
+          "pattern": "^nightly-[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "rustc_version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "rustflags": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string"
+          }
+        },
+        "cargo_lock": {
+          "$ref": "#/$defs/file"
+        },
+        "lean_toolchain": {
+          "const": "leanprover/lean4:v4.10.0-rc1"
+        }
+      }
+    },
+    "provider": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source",
+        "patch",
+        "paired_manifest",
+        "deployment",
+        "profile"
+      ],
+      "properties": {
+        "source": {
+          "$ref": "#/$defs/source"
+        },
+        "patch": {
+          "$ref": "#/$defs/file"
+        },
+        "paired_manifest": {
+          "$ref": "#/$defs/file"
+        },
+        "deployment": {
+          "const": "constructed"
+        },
+        "profile": {
+          "const": "constructed-best-first-v1"
+        }
+      }
+    },
+    "assets": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "gnn",
+        "context_encoding"
+      ],
+      "properties": {
+        "gnn": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "repo_id",
+            "revision",
+            "bundle_sha256"
+          ],
+          "properties": {
+            "repo_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "revision": {
+              "$ref": "#/$defs/revision"
+            },
+            "bundle_sha256": {
+              "$ref": "#/$defs/hash"
+            }
+          }
+        },
+        "context_encoding": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "name",
+            "url",
+            "sha256"
+          ],
+          "properties": {
+            "name": {
+              "const": "cl100k_base"
+            },
+            "url": {
+              "$ref": "#/$defs/url"
+            },
+            "sha256": {
+              "$ref": "#/$defs/hash"
+            }
+          }
+        }
+      }
+    },
+    "paths": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "native",
+        "provider",
+        "toolchain",
+        "tokenizer_cache"
+      ],
+      "properties": {
+        "native": {
+          "const": "/opt/atp/native"
+        },
+        "provider": {
+          "const": "/opt/atp/provider"
+        },
+        "toolchain": {
+          "const": "/opt/atp/toolchain"
+        },
+        "tokenizer_cache": {
+          "const": "/opt/atp/tokenizer-cache"
+        }
+      }
+    },
+    "images": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "omega",
+        "receiver_base",
+        "provider_base",
+        "postgres"
+      ],
+      "properties": {
+        "omega": {
+          "$ref": "#/$defs/image"
+        },
+        "receiver_base": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/image"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "provider_base": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/image"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "postgres": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/image"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "inputs": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/file"
+      }
+    },
+    "bootstrap": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "uv",
+        "elan",
+        "rustup"
+      ],
+      "properties": {
+        "uv": {
+          "const": "0.8.3"
+        },
+        "elan": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "version",
+            "url",
+            "sha256"
+          ],
+          "properties": {
+            "version": {
+              "type": "string",
+              "minLength": 1
+            },
+            "url": {
+              "$ref": "#/$defs/url"
+            },
+            "sha256": {
+              "$ref": "#/$defs/hash"
+            }
+          }
+        },
+        "rustup": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "version",
+            "url",
+            "sha256"
+          ],
+          "properties": {
+            "version": {
+              "type": "string",
+              "minLength": 1
+            },
+            "url": {
+              "$ref": "#/$defs/url"
+            },
+            "sha256": {
+              "$ref": "#/$defs/hash"
+            }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "hash": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "revision": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$"
+    },
+    "url": {
+      "type": "string",
+      "pattern": "^https://[^ ]+$"
+    },
+    "image": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._:/-]+@sha256:[0-9a-f]{64}$"
+    },
+    "file": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "sha256"
+      ],
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sha256": {
+          "$ref": "#/$defs/hash"
+        }
+      }
+    },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "url",
+        "revision"
+      ],
+      "properties": {
+        "url": {
+          "$ref": "#/$defs/url"
+        },
+        "revision": {
+          "$ref": "#/$defs/revision"
+        }
+      }
+    }
+  }
+}

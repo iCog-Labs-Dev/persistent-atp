@@ -1,0 +1,128 @@
+{
+  "format": "persistent-atp-runtime-v1",
+  "platform": {
+    "os": "linux",
+    "architecture": "amd64",
+    "cpu_features": [
+      "aes",
+      "sse2"
+    ]
+  },
+  "python": {
+    "receiver": "3.13",
+    "provider": "3.11"
+  },
+  "sources": {
+    "mork": {
+      "url": "https://github.com/trueagi-io/MORK.git",
+      "revision": "45bdb9ad94e4a99876d64058d2922be1566bc372"
+    },
+    "mork_ffi": {
+      "url": "https://github.com/patham9/mork_ffi.git",
+      "revision": "f6553aa4559142895c5547f56e490d29e29469f1"
+    },
+    "pathmap": {
+      "url": "https://github.com/Adam-Vandervorst/PathMap.git",
+      "revision": "4c84a8b40c7b6a7ecb54e009a70f0c5abbc1b60f"
+    },
+    "mathlib": {
+      "url": "https://github.com/leanprover-community/mathlib4.git",
+      "revision": "29dcec074de168ac2bf835a77ef68bbe069194c5"
+    },
+    "pantograph": {
+      "url": "https://github.com/jajos12/Pantograph.git",
+      "revision": "73781c2d58456e4bf369dadd4a501e1b78a0b177"
+    },
+    "omega": {
+      "url": "https://github.com/singnet/Omega.git",
+      "revision": "ba185cd359d9fe231b904110b988af39fafa5014"
+    }
+  },
+  "native": {
+    "rust_toolchain": "nightly-2026-07-28",
+    "rustc_version": "rustc 1.99.0-nightly (09ee43b2d 2026-07-27)",
+    "rustflags": [
+      "-C",
+      "target-cpu=x86-64",
+      "-C",
+      "target-feature=+aes,+sse2",
+      "-Awarnings"
+    ],
+    "cargo_lock": {
+      "path": "deploy/native/Cargo.lock",
+      "sha256": "8a656ba675175012dbc43a2308f7b791031f9a2c305bfd41f4480be6d83cdf7f"
+    },
+    "lean_toolchain": "leanprover/lean4:v4.10.0-rc1"
+  },
+  "provider": {
+    "source": {
+      "url": "https://github.com/iCog-Labs-Dev/Mathematics-ai-atp.git",
+      "revision": "a0e35e090c14bd36147ca651aebdae5c4f771495"
+    },
+    "patch": {
+      "path": "patches/mathematics-ai-atp/native-tactic-construction-v1.patch",
+      "sha256": "a2498def82e348907a4c9d058421ba8d7ac4fac5afab99549a854283c8750c49"
+    },
+    "paired_manifest": {
+      "path": "patches/mathematics-ai-atp/native-tactic-construction-v1.json",
+      "sha256": "f93f1acafe910b49056cdcee33828bccd3996292ac2a47a64fdd4bafc6b69f58"
+    },
+    "deployment": "constructed",
+    "profile": "constructed-best-first-v1"
+  },
+  "assets": {
+    "gnn": {
+      "repo_id": "iCogLabs-Dev/Mathlib-Sexpr-GNN",
+      "revision": "8aba62625dfeb833e4591498700f351f3bc60af9",
+      "bundle_sha256": "ebc7620282838e7a0d26250ddbf159ec02c859700c17217d9a43db3ef4145107"
+    },
+    "context_encoding": {
+      "name": "cl100k_base",
+      "url": "https://openaipublic.blob.core.windows.net/encodings/cl100k_base.tiktoken",
+      "sha256": "223921b76ee99bde995b7ff738513eef100fb51d18c93597a113bcffe865b2a7"
+    }
+  },
+  "paths": {
+    "native": "/opt/atp/native",
+    "provider": "/opt/atp/provider",
+    "toolchain": "/opt/atp/toolchain",
+    "tokenizer_cache": "/opt/atp/tokenizer-cache"
+  },
+  "images": {
+    "omega": "singularitynet/omega@sha256:a258d30a92b58b8b4bc104605ee57f20b2c2527b2a9ac3532186057098619f3b",
+    "receiver_base": "python@sha256:f0fa218d5b06f9b9235024fa061cde2cb141f726de52134471053d2d9b5324a3",
+    "provider_base": "python@sha256:ef56ae98435cc40d8a27020b0b32a9941515acd5840f0fba34858bb34dd362d1",
+    "postgres": "postgres@sha256:3950ad7c3148ca2175ef1b6c36c9efbf78957ae8fbe8b3a5d7c35af50500382f"
+  },
+  "inputs": [
+    {
+      "path": "pyproject.toml",
+      "sha256": "b5a7229f45a736aeb655ae821d11615253b01729fad73b14170b62104ed48be2"
+    },
+    {
+      "path": "uv.lock",
+      "sha256": "1d245853927546c5c7d7e79912c5b1102ca7cceced736fc169fe65f7a279f269"
+    },
+    {
+      "path": "packages/persistent-atp-client/pyproject.toml",
+      "sha256": "dd5487d45fc6b4ce0e4562d19fbe571eec286949a9081d88c2220396458b5a9f"
+    },
+    {
+      "path": "examples/formal_v2/constructed-deployments.json",
+      "sha256": "ac6b93d4e76e2069f1cdd164604c2b607a62054487f58f9e6086b00501966777"
+    }
+  ],
+  "bootstrap": {
+    "uv": "0.8.3",
+    "elan": {
+      "version": "4.2.1",
+      "url": "https://github.com/leanprover/elan/releases/download/v4.2.1/elan-x86_64-unknown-linux-gnu.tar.gz",
+      "sha256": "4e717523217af592fa2d7b9c479410a31816c065d66ccbf0c2149337cfec0f5c"
+    },
+    "rustup": {
+      "version": "1.28.2",
+      "url": "https://static.rust-lang.org/rustup/archive/1.28.2/x86_64-unknown-linux-gnu/rustup-init",
+      "sha256": "20a06e644b0d9bd2fbdbfd52d42540bdde820ea7df86e92e533c073da0cdd43c"
+    }
+  }
+}

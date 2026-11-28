@@ -1,0 +1,9 @@
+{
+  "rl_config": "/opt/atp/config/frozen-runtime.json",
+  "state_dir": "/var/lib/atp/provider/worker",
+  "search_profiles": {
+    "frozen": {"selection_policy": "legacy", "top_k_tactics": 8, "max_depth": 24, "max_nodes": 96}
+  },
+  "default_search_profile": "frozen",
+  "limits": {"runtime_start_timeout_s": 300, "cleanup_grace_s": 5}
+}

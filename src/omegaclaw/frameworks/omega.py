@@ -75,7 +75,9 @@ class OmegaAdapter:
         limit = int(os.environ.get("PERSISTENT_ATP_OMEGA_MAX_CYCLES", "10"))
         retry_limit = int(os.environ.get("PERSISTENT_ATP_OMEGA_RETRY_LIMIT", "4"))
         retry_base = float(os.environ.get("PERSISTENT_ATP_OMEGA_RETRY_BASE_SECONDS", "0.5"))
-        return cls(HTTPReceiverAdapter(url, token), workspace=workspace, cache_path=path, receiver_id=url,
+        trusted = tuple(filter(None, os.environ.get('PERSISTENT_ATP_OMEGA_TRUSTED_HTTP_HOSTS', '').split(',')))
+        port = HTTPReceiverAdapter(url, token, trusted_http_hosts=trusted) if trusted else HTTPReceiverAdapter(url, token)
+        return cls(port, workspace=workspace, cache_path=path, receiver_id=url,
                    max_cycles_per_proof=limit, retry_limit=retry_limit, retry_base_seconds=retry_base)
 
     def reserve(self, kind, workspace, arguments, *, intent_id=None, new_intent=False, task_id=None, deadline=None):

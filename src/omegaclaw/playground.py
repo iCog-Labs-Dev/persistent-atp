@@ -116,7 +116,7 @@ def cases(run_id):
 
 class Session:
     """One pending request; reconnect replays only unfinished work."""
-    def __init__(self, port, event):
+    def __init__(self, port, event, *, host='127.0.0.1'):
         from websockets.sync.server import serve
         self.event, self.lock = event, threading.RLock()
         self.connected = threading.Condition(self.lock)
@@ -124,7 +124,7 @@ class Session:
         self.sequence, self.connections, self.last_seen = 0, 0, None
         self.replies, self.seen = queue.Queue(), set()
         self.frames = []
-        self.server = serve(self._handler, '127.0.0.1', port, ping_interval=20,
+        self.server = serve(self._handler, host, port, ping_interval=20,
                             ping_timeout=20, max_size=65536)
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()

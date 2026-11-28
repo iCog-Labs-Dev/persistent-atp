@@ -12,6 +12,18 @@ httpx = pytest.importorskip("httpx", reason="install the client [dev] or [http] 
 from persistent_atp_client import (AsyncClient, CapabilitySet, OperationRef, OperationSnapshot,
     ProjectDigest, ArtifactRef, ProofCycle, SyncClient)
 from persistent_atp_client.adapters.http import HTTPReceiverAdapter
+
+
+def test_private_plaintext_transport_requires_exact_operator_trust():
+    with pytest.raises(ValueError):
+        HTTPReceiverAdapter('http://receiver:8765', 'test-token')
+    adapter = HTTPReceiverAdapter('http://receiver:8765', 'test-token', trusted_http_hosts=('receiver',))
+    assert adapter.base_url == 'http://receiver:8765'
+    for address in ('http://receiver.evil:8765', 'http://user@receiver:8765', 'http://receiver:8765?secret=value'):
+        with pytest.raises(ValueError):
+            HTTPReceiverAdapter(address, 'test-token', trusted_http_hosts=('receiver',))
+    with pytest.raises(ValueError):
+        HTTPReceiverAdapter('http://receiver:8765', 'test-token', trusted_http_hosts='receiver')
 from persistent_atp_client.codecs import request_from_json, to_dict
 from persistent_atp_client.errors import (ObservationTimeout, ReceiverProtocolError,
     SubmissionUncertain, TransientUnavailable, Forbidden, RateLimited)

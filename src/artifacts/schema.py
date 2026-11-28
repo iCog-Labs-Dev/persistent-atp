@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import os
 
-import psycopg
+from ._postgres import psycopg
 from dotenv import load_dotenv
 
 __all__ = ["apply_schema", "table_exists"]

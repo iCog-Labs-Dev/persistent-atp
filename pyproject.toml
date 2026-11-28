@@ -11,13 +11,17 @@ requires-python = ">=3.11"
 dependencies = [
     "persistent-atp-client[http]>=0.3,<0.4",
     "python-dotenv>=1.0",
-    "neo4j>=5.14",
-    "psycopg[binary]>=3.3.6",
     "jsonschema>=4.0",
     "tiktoken>=0.8,<1",
 ]
 
 [project.optional-dependencies]
+persistence = [
+    "psycopg[binary]>=3.3.6",
+]
+neo4j = [
+    "neo4j>=5.14",
+]
 dev = [
     "pytest>=8.0",
 ]
@@ -41,12 +45,14 @@ real-atp = [
 ]
 
 [project.scripts]
+persistent-atp-with-mork = "omegaclaw.mork_launcher:main"
+persistent-atp-runtime = "omegaclaw.deployment_manifest:main"
 persistent-atp-omega = "omegaclaw.cli:main"
 persistent-atp-provider-probe = "omegaclaw.deepseek_probe:main"
 persistent-atp-omega-playground = "omegaclaw.playground:main"
 
 [tool.setuptools]
-package-dir = {"" = "src", "mork" = "mork"}
+package-dir = {"" = "src", "mork" = "mork", "neo4j_adapter" = "neo4j_adapter"}
 
 [tool.setuptools.data-files]
 "share/persistent-atp/schemas" = ["schemas/*.schema.json"]
@@ -62,12 +68,14 @@ include = [
     "mathproof*",
     "shared*",
     "mork*",
+    "neo4j_adapter*",
     "omegaclaw*",
 ]
 
 [tool.setuptools.package-data]
 mathproof = ["contracts/formal-v2/manifest.json", "contracts/formal-v2/schemas/*.json"]
 omegaclaw = [
+    "config/*.json",
     "config/*.yaml",
     "config/*.conf",
     "config/*.Dockerfile",

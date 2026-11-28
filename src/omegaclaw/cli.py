@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import importlib.util
 import json
 import os
 import shutil
@@ -27,20 +28,25 @@ PACKAGE_ROOT = Path(__file__).resolve().parent
 
 
 def load_config(path: str) -> tuple[dict, Path]:
-    config_path = Path(path)
-    if not config_path.is_absolute():
-        config_path = ROOT / config_path
-    if not config_path.is_file() and path in {"reference", "persistence", "production", "formal"}:
-        config_path = PACKAGE_ROOT / "config" / (path + ".yaml")
-    if not config_path.is_file() and path in {
-            "reference", "omegclaw/config/reference.yaml",
-            "omegaclaw/config/reference.yaml"}:
-        config_path = PACKAGE_ROOT / "config" / "reference.yaml"
+    config_path = Path(path).expanduser().resolve()
+    base = config_path.parent
+    aliases = {name: name for name in ("reference", "persistence", "production", "formal")}
+    aliases.update({name: "reference" for name in (
+        "omegclaw/config/reference.yaml", "omegaclaw/config/reference.yaml")})
+    if not config_path.is_file() and path in aliases:
+        config_path = PACKAGE_ROOT / "config" / (aliases[path] + ".yaml")
+        base = Path.cwd()
     config = json.loads(config_path.read_text())
     root = Path(config["root"])
     if not root.is_absolute():
-        root = ROOT / root
+        root = base / root
     return config, root
+
+
+def service_token(config):
+    if config.get('token_file'):
+        return Path(config['token_file']).read_text().strip()
+    return os.environ.get(config['token_env'], '')
 
 
 def _omega_runtime_blockers():
@@ -128,6 +134,8 @@ def doctor(profile: str) -> dict:
                 if not (PACKAGE_ROOT / "omega_plugin" / "deepseek_provider.py").is_file():
                     blockers.append("DeepSeek Omega provider plugin is missing")
         if profile == "persistence":
+            if importlib.util.find_spec("psycopg") is None:
+                blockers.append("PostgreSQL dependencies unavailable; install persistent-atp[persistence]")
             if not os.environ.get("ARTIFACT_TEST_DB_URL"):
                 blockers.append("ARTIFACT_TEST_DB_URL is unset")
             library = os.environ.get("MORK_LIBRARY")
@@ -144,10 +152,8 @@ def doctor(profile: str) -> dict:
                         blockers.append("MORK_LIBRARY cannot be loaded in a preloaded subprocess")
                 except (OSError, subprocess.TimeoutExpired):
                     blockers.append("MORK native runtime probe failed")
-            if not (ROOT / "mork" / "backend" / "view.py").is_file():
-                blockers.append("this checkout lacks mork/backend/view.py")
-            if not (ROOT / "scripts" / "with-mork.sh").is_file():
-                blockers.append("this checkout lacks scripts/with-mork.sh")
+            if importlib.util.find_spec("mork.backend.view") is None:
+                blockers.append("installed MORK projection package is unavailable")
         if profile == "lean" and shutil.which("lean") is None:
             blockers.append("Lean executable is unavailable")
         if profile == "lean":
@@ -205,18 +211,16 @@ def main(argv=None) -> int:
         return int(args.require and not result["ready"])
     if args.command == "serve":
         config, root = load_config(args.config)
-        token = os.environ.get(config["token_env"], "")
+        token = service_token(config)
         service = OperationService(root, workspace=config["workspace"], profile=config.get("profile", "reference"), formal_config=_formal_config(config), intake_config=_intake_config(config))
         receiver = ReferenceReceiver(service)
-        server = serve(service, token, config["host"], int(config["port"]), receiver=receiver)
-        print(json.dumps({"status": "ready", "host": config["host"], "port": server.server_port,
+        server = serve(service, token, config["host"], int(config["port"]), receiver=receiver,
+            allow_container_bind=config.get('allow_container_bind', False))
+        print(json.dumps({"status": "listening", "host": config["host"], "port": server.server_port,
                           "receiver_mode": service.receiver_mode, "contract_version": "2.0"}), flush=True)
-        try:
-            server.serve_forever()
-        finally:
-            server.server_close()
-            receiver.close()
-            service.close()
+        from .lifecycle import run_server
+        run_server(server, receiver, service,
+            drain_seconds=float(os.environ.get('PERSISTENT_ATP_SHUTDOWN_TIMEOUT_S', '25')))
         return 0
     if args.command == "reconcile-search":
         from persistent_atp_client import AsyncClient, SearchReconciliationRequest, OperationRef
@@ -224,7 +228,7 @@ def main(argv=None) -> int:
         from persistent_atp_client.codecs import to_dict
         from persistent_atp_client.errors import ClientError
         config, _ = load_config(args.config)
-        token = os.environ.get(config["token_env"], "")
+        token = service_token(config)
         async def reconcile_original():
             # Use the live receiver; opening another service could dispatch
             # queued work and would bypass the host's connection locks.

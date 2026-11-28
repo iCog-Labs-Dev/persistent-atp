@@ -1,7 +1,7 @@
 import os
 import unittest
 
-import psycopg
+from artifacts.tests._postgres import psycopg
 
 
 from artifacts.errors import ArtifactCorruptError, ArtifactNotFoundError, ArtifactIntegrityError

@@ -6,6 +6,38 @@ on:
   pull_request:
 
 jobs:
+  container-reference:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and exercise a disposable reference deployment
+        run: bash scripts/test-container-reference.sh .runs/container-reference
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: container-reference
+          path: .runs/container-reference
+  core:
+    runs-on: ubuntu-latest
+    env:
+      PYTHON_DOTENV_DISABLED: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: astral-sh/setup-uv@v4
+      - name: Install core and test dependencies
+        run: uv sync --locked --extra dev
+      - name: Verify excluded drivers and core collection
+        run: |
+          uv run --locked --extra dev python -c 'import importlib.util; assert all(importlib.util.find_spec(name) is None for name in ("psycopg", "neo4j", "langgraph"))'
+          uv run --locked --extra dev python -m pytest --collect-only -q
+      - name: Validate deployment inputs and core behavior
+        run: |
+          uv run --locked --extra dev persistent-atp-runtime --manifest deploy/runtime-manifest.json --root . check
+          uv run --locked --extra dev python -m pytest -q src/omegaclaw/tests/test_installation_profiles.py src/shared/tests/test_required_coverage.py src/omegaclaw/tests/test_deployment_manifest.py
   coordinator-runtime:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -17,6 +49,33 @@ jobs:
             --volume "$PWD:/workspace" --workdir /workspace \
             singularitynet/omega@sha256:a258d30a92b58b8b4bc104605ee57f20b2c2527b2a9ac3532186057098619f3b \
             scripts/coordinator-ci.sh
+  installed-package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: astral-sh/setup-uv@v4
+      - name: Validate wheels outside the checkout
+        run: bash scripts/check-installed-package.sh .runs/installed-package
+  mork-native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      PYTHON_DOTENV_DISABLED: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: astral-sh/setup-uv@v4
+      - name: Install required test dependencies
+        run: uv sync --locked --extra dev
+      - name: Install the pinned Rust compiler
+        run: rustup toolchain install nightly-2026-07-28 --profile minimal
+      - name: Build pinned sources and require native execution
+        run: uv run --locked --extra dev python scripts/build-native-runtime.py --root . --manifest deploy/runtime-manifest.json --destination .runs/native-build
   test:
     runs-on: ubuntu-latest
     services:
@@ -39,6 +98,7 @@ jobs:
         python-version: ["3.11", "3.13"]
     env:
       ARTIFACT_TEST_DB_URL: postgresql://postgres:postgres@localhost:5432/test_db
+      PYTHON_DOTENV_DISABLED: "1"
     steps:
       - uses: actions/checkout@v4
 
@@ -53,12 +113,12 @@ jobs:
           enable-cache: true
 
       - name: Install dependencies
-        run: uv sync --locked --extra dev
+        run: uv sync --locked --extra dev --extra persistence
 
       - name: Apply artifact store schema
-        run: uv run --locked --extra dev python -c "from artifacts.schema import apply_schema; apply_schema()"
+        run: uv run --locked --extra dev --extra persistence python -c "from artifacts.schema import apply_schema; apply_schema()"
         env:
           ARTIFACT_DB_URL: postgresql://postgres:postgres@localhost:5432/test_db
 
       - name: Test
-        run: uv run --locked --extra dev python -m pytest -q
+        run: uv run --locked --extra dev --extra persistence python scripts/required-tests.py --require src/artifacts/tests --report .runs/persistence-coverage.json -- -q

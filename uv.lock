@@ -1605,9 +1605,7 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "jsonschema" },
-    { name = "neo4j" },
     { name = "persistent-atp-client", extra = ["http"] },
-    { name = "psycopg", extra = ["binary"] },
     { name = "python-dotenv" },
     { name = "tiktoken" },
 ]
@@ -1620,8 +1618,14 @@ formal-tests = [
     { name = "fastapi" },
     { name = "pytest" },
 ]
+neo4j = [
+    { name = "neo4j" },
+]
 omega-playground = [
     { name = "websockets" },
+]
+persistence = [
+    { name = "psycopg", extra = ["binary"] },
 ]
 provider-sdk = [
     { name = "openai" },
@@ -1636,10 +1640,10 @@ requires-dist = [
     { name = "fastapi", marker = "extra == 'formal-tests'", specifier = ">=0.115,<1" },
     { name = "jsonschema", specifier = ">=4.0" },
     { name = "mathematics-ai-atp", marker = "extra == 'real-atp'", git = "https://github.com/iCog-Labs-Dev/Mathematics-ai-atp.git?rev=a0e35e090c14bd36147ca651aebdae5c4f771495" },
-    { name = "neo4j", specifier = ">=5.14" },
+    { name = "neo4j", marker = "extra == 'neo4j'", specifier = ">=5.14" },
     { name = "openai", marker = "extra == 'provider-sdk'", specifier = ">=2.0,<3" },
     { name = "persistent-atp-client", extras = ["http"], editable = "packages/persistent-atp-client" },
-    { name = "psycopg", extras = ["binary"], specifier = ">=3.3.6" },
+    { name = "psycopg", extras = ["binary"], marker = "extra == 'persistence'", specifier = ">=3.3.6" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0" },
     { name = "pytest", marker = "extra == 'formal-tests'", specifier = ">=8.0" },
     { name = "python-dotenv", specifier = ">=1.0" },
@@ -1647,7 +1651,7 @@ requires-dist = [
     { name = "tiktoken", specifier = ">=0.8,<1" },
     { name = "websockets", marker = "extra == 'omega-playground'", specifier = ">=16,<17" },
 ]
-provides-extras = ["dev", "formal-tests", "omega-playground", "provider-sdk", "real-atp"]
+provides-extras = ["persistence", "neo4j", "dev", "formal-tests", "omega-playground", "provider-sdk", "real-atp"]
 
 [[package]]
 name = "persistent-atp-client"

@@ -12,6 +12,7 @@ from dataclasses import fields
 from functools import wraps
 import json
 import math
+import re
 import urllib.parse
 
 from ..codecs import to_dict
@@ -105,18 +106,24 @@ def _reconciliation_job(raw):
 
 
 class HTTPReceiverAdapter:
-    def __init__(self, base_url: str, token: str, *, timeout: float = 5.0):
+    def __init__(self, base_url: str, token: str, *, timeout: float = 5.0, trusted_http_hosts=()):
+        if (not isinstance(trusted_http_hosts, (tuple, list, set, frozenset))
+                or any(not isinstance(host, str) or not re.fullmatch(r'[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?', host)
+                    for host in trusted_http_hosts)):
+            raise ValueError('trusted HTTP hosts must be explicit lowercase hostnames')
+        trusted_http_hosts = frozenset(trusted_http_hosts)
         try:
             parsed = urllib.parse.urlsplit(base_url)
             parsed.port
             valid = (parsed.scheme in {"http", "https"} and parsed.hostname
                 and parsed.username is None and parsed.password is None
                 and not parsed.query and not parsed.fragment
-                and (parsed.scheme == "https" or parsed.hostname in {"127.0.0.1", "localhost", "::1"}))
+                and (parsed.scheme == "https" or parsed.hostname in {"127.0.0.1", "localhost", "::1"}
+                    or parsed.hostname in trusted_http_hosts))
         except (ValueError, TypeError, AttributeError):
             valid = False
         if not valid:
-            raise ValueError("HTTP receiver requires a loopback or TLS URL without embedded credentials")
+            raise ValueError("HTTP receiver requires a loopback, TLS, or explicitly trusted HTTP host without embedded credentials")
         if (not isinstance(token, str) or not token or any(ord(c) < 32 for c in token)
                 or type(timeout) not in (int, float) or not math.isfinite(timeout) or not 0 < timeout <= 60):
             raise ValueError("token and finite bounded timeout are required")

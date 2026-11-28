@@ -104,6 +104,9 @@ class ReferenceReceiver:
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="atp-reference-receiver")
         self._reconciliation_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="atp-reconciliation")
         self._readiness_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='atp-readiness')
+        self._storage_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='atp-storage-readiness')
+        self._storage_pending = False
+        self._storage_record = None
         self._readiness_clock = time.monotonic
         self._readiness_record = None
         self._readiness_pending = None
@@ -131,6 +134,57 @@ class ReferenceReceiver:
         for job in jobs:
             self._schedule_reconciliation(job['request_id'])
         self._formal_readiness()
+
+    @property
+    def closing(self):
+        with self._lock:
+            return self._closing
+
+    def begin_drain(self):
+        """Stop accepting work; existing durable operations retain their identity."""
+        with self._lock:
+            self._closing = True
+
+    def deployment_readiness(self):
+        """Bounded HTTP observation; slow storage/provider checks run in workers."""
+        with self._lock:
+            if self._closing:
+                return {'ready': False, 'status': 'draining'}
+            record = self._storage_record
+            storage = (record['available'] if record is not None
+                and self._readiness_clock() - record['checked_at'] < READINESS_TTL_SECONDS else None)
+            if storage is None and not self._storage_pending:
+                self._storage_pending = True
+                self._storage_executor.submit(self._check_storage)
+        formal = self._formal_readiness() if self.service.formal is not None else True
+        return {'ready': storage is True and formal is True,
+            'status': 'ready' if storage is True and formal is True else 'pending' if None in (storage, formal) else 'unavailable',
+            'storage': storage, 'formal': formal if self.service.formal is not None else 'not-configured',
+            'receiver_mode': self.service.receiver_mode}
+
+    def _check_storage(self):
+        available = False
+        try:
+            # A busy workflow must not block the HTTP health/readiness routes.
+            if self.service.lock.acquire(timeout=1):
+                try:
+                    self.service.store._conn.execute('SELECT 1').fetchone()
+                    self.service.jobs.conn.execute('SELECT 1').fetchone()
+                    self.service.view.snapshot('__deployment_readiness__')
+                    probe = getattr(self.service.artifacts, 'check_ready', None)
+                    if probe:
+                        probe()
+                    elif not self.service.artifacts.root.is_dir():
+                        raise OSError('artifact directory unavailable')
+                    available = True
+                finally:
+                    self.service.lock.release()
+        except Exception:
+            available = False
+        finally:
+            with self._lock:
+                self._storage_record = {'available': available, 'checked_at': self._readiness_clock()}
+                self._storage_pending = False
 
     def _artifact(self, address):
         try:
@@ -244,6 +298,8 @@ class ReferenceReceiver:
         return CapabilitySet('2.0', frozenset(), frozenset(controls), receiver_mode=self.service.receiver_mode)
 
     async def submit(self, request: ActionRequest) -> Admission:
+        if self.closing:
+            raise TransientUnavailable('receiver is draining; retry the same request identity')
         if not isinstance(request, ActionRequest):
             raise TypeError("receiver requires ActionRequest")
         self._scope(request.workspace_id)
@@ -1047,10 +1103,10 @@ class ReferenceReceiver:
         return None
 
     def close(self):
-        with self._lock:
-            self._closing = True
+        self.begin_drain()
         self._executor.shutdown(wait=True)
         self._reconciliation_executor.shutdown(wait=True)
         self._readiness_executor.shutdown(wait=True)
+        self._storage_executor.shutdown(wait=True)
         with self._lock:
             self._db.close()

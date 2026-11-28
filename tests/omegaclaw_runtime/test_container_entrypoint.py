@@ -22,6 +22,8 @@ from omegaclaw.service import OperationService
 def upstream_script():
     root = Path(os.environ.get("OMEGA_PINNED_ROOT", str(DEFAULT_OMEGA_ROOT)))
     if not (root / "entrypoint.sh").is_file():
+        if os.environ.get('OMEGA_RUNTIME_REQUIRED') == '1':
+            pytest.fail('required pinned Omega entrypoint is unavailable')
         pytest.skip("pinned Omega checkout is required for entrypoint integration")
     text = (root / "entrypoint.sh").read_text()
     patch_entrypoint(text)  # Reject a source other than the inspected revision.
@@ -36,6 +38,8 @@ def executable(path, text):
 def test_entrypoint_patch_rejects_unexpected_source(upstream_script):
     patched = patch_entrypoint(upstream_script)
     assert patch_entrypoint(patched) == patched
+    previous = patched.replace('PERSISTENT_ATP_OMEGA_TRUSTED_HTTP_HOSTS ', '')
+    assert patch_entrypoint(previous) == patched
     with pytest.raises(ValueError): patch_entrypoint(upstream_script + "\necho unexpected\n")
 
 
@@ -55,6 +59,7 @@ def test_entrypoint_preserves_bridge_configuration_through_agent_startup(upstrea
         "PERSISTENT_ATP_OMEGA_URL": f"http://127.0.0.1:{server.server_port}",
         "PERSISTENT_ATP_OMEGA_TOKEN": token,
         "PERSISTENT_ATP_OMEGA_WORKSPACE": "reference",
+        "PERSISTENT_ATP_OMEGA_TRUSTED_HTTP_HOSTS": "receiver",
         "PERSISTENT_ATP_OMEGA_STATE": str(state),
         "PERSISTENT_ATP_OMEGA_MAX_CYCLES": "7",
         "PERSISTENT_ATP_OMEGA_RETRY_LIMIT": "3",

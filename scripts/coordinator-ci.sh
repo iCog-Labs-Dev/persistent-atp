@@ -26,4 +26,5 @@ python3 -m pytest -q src/omegaclaw/tests/test_task_workflow.py \
   src/omegaclaw/tests/test_runtime_overlay.py \
   src/omegaclaw/tests/test_intake_metadata.py \
   src/omegaclaw/tests/test_receiver_v2.py \
+  tests/omegaclaw_runtime/test_container_entrypoint.py \
   tests/omegaclaw_runtime/test_omega_process.py -k 'not sdk-provider'

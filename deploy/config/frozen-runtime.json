@@ -1,0 +1,7 @@
+{
+  "bundle": "/assets/gnn/8aba62625dfeb833e4591498700f351f3bc60af9",
+  "source_root": "/opt/atp/native/mathlib",
+  "pantograph_root": "/opt/atp/native/pantograph",
+  "imports": ["Init", "Mathlib"],
+  "device": "cpu"
+}

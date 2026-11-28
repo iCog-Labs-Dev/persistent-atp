@@ -24,6 +24,8 @@ mkdir -p "$TMPDIR" "$UV_CACHE_DIR"
 run_dir="$(mktemp -d "$TMPDIR/persistent-atp-${tier}-XXXXXX")"
 echo "test artifacts: $run_dir"
 status=0
+uv_flags=(--locked)
+if [[ "$tier" == persistence ]]; then uv_flags+=(--extra persistence); fi
 if [[ "$tier" == coordinator ]]; then
   export OMEGA_RUNTIME_REQUIRED=1
   uv run persistent-atp-omega doctor --profile omega --require > "$run_dir/doctor.json" 2>&1 || status=$?
@@ -55,7 +57,7 @@ if [[ "$tier" == container ]]; then
   echo "exit_code=$status" > "$run_dir/result.txt"
   exit "$status"
 fi
-if ! uv run persistent-atp-omega doctor --profile "$tier" --require > "$run_dir/doctor.json" 2>&1; then
+if ! uv run "${uv_flags[@]}" persistent-atp-omega doctor --profile "$tier" --require > "$run_dir/doctor.json" 2>&1; then
   cat "$run_dir/doctor.json"
   status=1
 else
@@ -68,7 +70,7 @@ else
       ;;
     persistence)
       export OMEGA_PERSISTENCE_REQUIRED=1
-      uv run pytest src/omegaclaw/tests/test_persistent_receiver.py -q > "$run_dir/pytest.log" 2>&1 || status=$?
+      uv run "${uv_flags[@]}" pytest src/omegaclaw/tests/test_persistent_receiver.py -q > "$run_dir/pytest.log" 2>&1 || status=$?
       ;;
     *)
       echo "required $tier integration tests are not implemented in this checkout" > "$run_dir/blocker.txt"

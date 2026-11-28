@@ -1,0 +1,52 @@
+name: persistent-atp
+services:
+  reference-init:
+    profiles: [reference]
+    image: persistent-atp/receiver:local
+    build:
+      context: .
+      dockerfile: deploy/receiver.Dockerfile
+      target: reference
+    user: "0:0"
+    entrypoint: [python, -m, omegaclaw.deployment]
+    command: [init-receiver, --installation, /installation, --state, /var/lib/atp/state]
+    environment:
+      PERSISTENT_ATP_OMEGA_TOKEN: ${PERSISTENT_ATP_OMEGA_TOKEN:-}
+    volumes:
+      - reference-installation:/installation
+      - reference-state:/var/lib/atp/state
+  receiver-reference:
+    profiles: [reference]
+    image: persistent-atp/receiver:local
+    depends_on:
+      reference-init:
+        condition: service_completed_successfully
+    volumes:
+      - reference-installation:/installation:ro
+      - reference-state:/var/lib/atp/state
+    ports:
+      - "127.0.0.1:${PERSISTENT_ATP_REFERENCE_PORT:-8765}:8765"
+    read_only: true
+    tmpfs: [/tmp]
+    init: true
+    stop_grace_period: 35s
+    healthcheck:
+      test: [CMD, python, -m, omegaclaw.deployment, probe]
+      interval: 3s
+      timeout: 7s
+      start_period: 10s
+      retries: 5
+  reference-acceptance:
+    profiles: [acceptance]
+    image: persistent-atp/receiver:local
+    user: "0:0"
+    entrypoint: [python, -m, omegaclaw.deployment]
+    command: [reference-acceptance]
+    volumes:
+      - reference-installation:/installation:ro
+      - ${PERSISTENT_ATP_EVIDENCE:-./.runs/docker-reference}:/evidence
+    read_only: true
+    tmpfs: [/tmp]
+volumes:
+  reference-installation:
+  reference-state:

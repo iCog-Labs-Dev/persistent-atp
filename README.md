@@ -38,6 +38,50 @@ boundaries.
 
 ## Omega integration
 
+The container reference path needs Git and Docker Compose on the host:
+
+```bash
+docker compose --profile reference build reference-init
+docker compose --profile reference up -d --wait receiver-reference
+curl --fail http://127.0.0.1:8765/ready
+```
+
+It creates a receiver token once, keeps its SQLite journal in a named volume,
+and runs without Neo4j, LangGraph, PostgreSQL or a model key. Run
+`bash scripts/test-container-reference.sh` for a disposable test of startup,
+shutdown, recreation and identical request replay. Its result is explicitly
+scripted and cannot verify a theorem.
+
+The full CPU deployment is defined in `compose.full.yaml`; build its native
+assets and application images with `bash scripts/build-containers.sh`.
+See [the deployment instructions](deploy/README.md) for initialization order,
+credentials, native acceptance and the live task client. The full deployment's
+Lean, model and refinement acceptance gates are separate from the reference test.
+
+The default installation needs neither Neo4j nor LangGraph. Use
+`uv sync --locked --extra dev` for the core/reference service. Persistent
+receiver profiles require `uv sync --locked --extra dev --extra persistence`,
+PostgreSQL and a separately provisioned native MORK library. The optional
+`neo4j` extra installs the legacy adapter's driver. The native formal provider
+keeps its own CPU environment rather than adding its heavy dependencies to the
+receiver environment.
+
+`requirements.txt` is generated from the core/development lockfile with
+`uv export --locked --extra dev --no-hashes --output-file requirements.txt`.
+Runtime dependency changes belong in `pyproject.toml` and `uv.lock`.
+
+Installed configurations work outside the repository. Bundled configuration
+aliases place relative state under the current directory; a custom JSON
+configuration resolves its relative state path from that configuration's
+directory. Use `persistent-atp-with-mork` with an explicit `MORK_LIBRARY` to
+start an installed persistent receiver with the FFI preloaded.
+
+The checked installation manifest is `deploy/runtime-manifest.json`. Validate
+it with `persistent-atp-runtime --manifest deploy/runtime-manifest.json --root . check`.
+Unresolved image digests are explicit and prevent image promotion with
+`check --require-build-inputs`. The manifest is installation metadata and
+does not establish proof verification.
+
 The Omega plugin exposes nine proof tools through the standalone
 `persistent-atp-client` SDK. `OmegaAdapter` owns SDK calls and request recovery;
 `OmegaState` stores serializable workflow checkpoints. The bridge parks network
@@ -247,8 +291,8 @@ in `pyproject.toml`. Configure `PERSISTENT_ATP_FORMAL_*` from `.env.example`,
 `ARTIFACT_DB_URL`, and the native MORK library, then run:
 
 ```bash
-uv run persistent-atp-omega doctor --profile formal-v2 --require
-scripts/with-mork.sh uv run persistent-atp-omega serve --config formal
+uv run --extra persistence persistent-atp-omega doctor --profile formal-v2 --require
+scripts/with-mork.sh uv run --extra persistence persistent-atp-omega serve --config formal
 ```
 
 For the experimental native tactic constructor, use a provider checkout with

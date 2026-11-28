@@ -30,10 +30,11 @@ def _strict_json(data: bytes):
         parse_constant=lambda _: (_ for _ in ()).throw(ValueError("nonfinite JSON value")))
 
 
-def serve(service, token: str, host: str = "127.0.0.1", port: int = 0, *, receiver=None) -> HTTPServer:
+def serve(service, token: str, host: str = "127.0.0.1", port: int = 0, *, receiver=None,
+          allow_container_bind: bool = False) -> HTTPServer:
     if not token or len(token) < 16:
         raise ValueError("service token must be at least 16 characters")
-    if host not in ("127.0.0.1", "::1", "localhost"):
+    if host not in ("127.0.0.1", "::1", "localhost") and not (allow_container_bind is True and host == "0.0.0.0"):
         raise ValueError("reference service must bind to loopback")
 
     class Handler(BaseHTTPRequestHandler):
@@ -60,6 +61,11 @@ def serve(service, token: str, host: str = "127.0.0.1", port: int = 0, *, receiv
             if self.path == "/health":
                 self._send(200, {"status": "ok"})
                 return
+            if self.path == "/ready":
+                probe = getattr(receiver, 'deployment_readiness', None)
+                status = probe() if probe is not None else {"ready": False}
+                self._send(200 if status['ready'] else 503, status)
+                return
             if not self._authorized():
                 return
             if self.path.startswith("/v2/") and receiver is not None:
@@ -73,6 +79,9 @@ def serve(service, token: str, host: str = "127.0.0.1", port: int = 0, *, receiv
 
         def do_POST(self):
             if not self._authorized():
+                return
+            if getattr(receiver, 'closing', False):
+                self._send(503, {"error_code": "TRANSIENT_UNAVAILABLE"})
                 return
             if self.path.startswith("/v2/") and receiver is not None:
                 return self._v2_post()

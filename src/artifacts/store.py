@@ -17,7 +17,7 @@ import os
 from contextlib import contextmanager
 from typing import Iterator
 
-import psycopg
+from ._postgres import psycopg
 from dotenv import load_dotenv
 
 from .errors import (
@@ -57,8 +57,16 @@ class ArtifactStore:
 
     def __init__(self, db_url: str | None = None):
         db_url = db_url or os.environ.get("ARTIFACT_DB_URL", _DEFAULT_DB_URL)
+        self._db_url = db_url
         with _translate_errors("connect"):
             self._conn = psycopg.connect(db_url)
+
+    def check_ready(self) -> None:
+        """Check connectivity and schema with a bounded, independent read."""
+        with _translate_errors('readiness'):
+            with psycopg.connect(self._db_url, connect_timeout=2,
+                    options='-c statement_timeout=2000', autocommit=True) as connection:
+                connection.execute('SELECT hash FROM artifacts LIMIT 0')
 
     def close(self) -> None:
         self._conn.close()

@@ -1,0 +1,147 @@
+# Build native-assets and the application images with scripts/build-containers.sh first.
+name: persistent-atp-full
+services:
+  postgres:
+    image: postgres@sha256:3950ad7c3148ca2175ef1b6c36c9efbf78957ae8fbe8b3a5d7c35af50500382f
+    environment:
+      POSTGRES_USER: atp
+      POSTGRES_PASSWORD: ${PERSISTENT_ATP_DB_PASSWORD:?set PERSISTENT_ATP_DB_PASSWORD}
+      POSTGRES_DB: artifacts
+    volumes: [postgres-data:/var/lib/postgresql/data]
+    healthcheck:
+      test: [CMD-SHELL, "pg_isready -U atp -d artifacts"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+  installation-init:
+    image: persistent-atp/receiver:local
+    user: "0:0"
+    entrypoint: [python, -m, omegaclaw.deployment]
+    command: [init-receiver, --installation, /installation, --state, /var/lib/atp/state,
+      --profile, production, --formal, --additional-state, /var/lib/atp/provider]
+    environment:
+      PERSISTENT_ATP_OMEGA_TOKEN: ${PERSISTENT_ATP_OMEGA_TOKEN:-}
+    volumes:
+      - installation:/installation
+      - receiver-state:/var/lib/atp/state
+      - provider-state:/var/lib/atp/provider
+  assets-init:
+    image: persistent-atp/provider:local
+    user: "0:0"
+    command: [assets]
+    environment:
+      HF_TOKEN: ${HF_TOKEN:-}
+    volumes: [model-assets:/assets]
+  schema-init:
+    image: persistent-atp/receiver-production:local
+    entrypoint: [python, -m, artifacts.schema]
+    environment:
+      ARTIFACT_DB_URL: ""
+      PGHOST: postgres
+      PGUSER: atp
+      PGPASSWORD: ${PERSISTENT_ATP_DB_PASSWORD}
+      PGDATABASE: artifacts
+    depends_on:
+      postgres: {condition: service_healthy}
+  provider:
+    image: persistent-atp/provider:local
+    depends_on:
+      assets-init: {condition: service_completed_successfully}
+      installation-init: {condition: service_completed_successfully}
+    volumes:
+      - model-assets:/assets:ro
+      - provider-state:/var/lib/atp/provider
+    read_only: true
+    tmpfs: [/tmp]
+    init: true
+    stop_grace_period: 35s
+    healthcheck:
+      test: [CMD, python, /opt/atp/provider-runtime.py, probe]
+      interval: 10s
+      timeout: 7s
+      start_period: 300s
+      retries: 10
+  binding-init:
+    image: persistent-atp/provider:local
+    command: [binding]
+    depends_on:
+      provider: {condition: service_healthy}
+    volumes: [installation:/installation]
+    read_only: true
+    tmpfs: [/tmp]
+  receiver:
+    image: persistent-atp/receiver-production:local
+    depends_on:
+      schema-init: {condition: service_completed_successfully}
+      binding-init: {condition: service_completed_successfully}
+    environment:
+      ARTIFACT_DB_URL: ""
+      PGHOST: postgres
+      PGUSER: atp
+      PGPASSWORD: ${PERSISTENT_ATP_DB_PASSWORD}
+      PGDATABASE: artifacts
+      PERSISTENT_ATP_FORMAL_URL: http://provider:8000
+      PERSISTENT_ATP_FORMAL_DEPLOYMENT: constructed
+      PERSISTENT_ATP_FORMAL_PROFILE: constructed-best-first-v1
+      PERSISTENT_ATP_INTAKE_PROVIDER: ${PERSISTENT_ATP_INTAKE_PROVIDER:-}
+      PERSISTENT_ATP_INTAKE_TOOLCHAIN: leanprover/lean4:v4.10.0-rc1
+      PERSISTENT_ATP_INTAKE_IMPORTS: Init,Mathlib
+      PERSISTENT_ATP_INTAKE_LEMMA_REUSE: simp-prefix
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+      DEEPSEEK_MODEL: ${DEEPSEEK_MODEL:-deepseek-flash}
+      ASIONE_API_KEY: ${ASIONE_API_KEY:-}
+      ASIONE_MODEL: ${ASIONE_MODEL:-asi1-mini}
+    volumes:
+      - installation:/installation:ro
+      - receiver-state:/var/lib/atp/state
+    ports: ["127.0.0.1:${PERSISTENT_ATP_FULL_PORT:-8765}:8765"]
+    read_only: true
+    tmpfs: [/tmp]
+    init: true
+    stop_grace_period: 35s
+    healthcheck:
+      test: [CMD, python, -m, omegaclaw.deployment, probe]
+      interval: 3s
+      timeout: 7s
+      start_period: 60s
+      retries: 10
+  acceptance:
+    profiles: [live-acceptance]
+    image: persistent-atp/acceptance:local
+    user: "0:0"
+    command: [--trusted-http-host, receiver]
+    depends_on:
+      receiver: {condition: service_healthy}
+    volumes:
+      - installation:/installation:ro
+      - ${PERSISTENT_ATP_EVIDENCE:-./.runs/full-acceptance}:/evidence
+    read_only: true
+    tmpfs: [/tmp]
+  omega:
+    profiles: [omega, live-acceptance]
+    image: persistent-atp/omega:local
+    depends_on:
+      receiver: {condition: service_healthy}
+    environment:
+      PERSISTENT_ATP_OMEGA_URL: http://receiver:8765
+      PERSISTENT_ATP_OMEGA_TRUSTED_HTTP_HOSTS: receiver
+      PERSISTENT_ATP_OMEGA_WORKSPACE: reference
+      OMEGA_WS_URL: ${OMEGA_WS_URL:-ws://acceptance:8766}
+      PERSISTENT_ATP_OMEGA_PROVIDER: ${PERSISTENT_ATP_OMEGA_PROVIDER:-DeepSeek}
+      PERSISTENT_ATP_OMEGA_MODEL: ${PERSISTENT_ATP_OMEGA_MODEL:-deepseek-flash}
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+      ASIONE_API_KEY: ${ASIONE_API_KEY:-}
+    volumes:
+      - installation:/installation:ro
+      - omega-memory:/PeTTa/repos/Omega/memory
+    init: true
+    tty: true
+    stdin_open: true
+    stop_grace_period: 35s
+volumes:
+  postgres-data:
+  installation:
+  receiver-state:
+  provider-state:
+  model-assets:
+  omega-memory:
