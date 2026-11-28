@@ -39,6 +39,8 @@ from .research_receipts import verified_local_settlement, public_settlement
 
 MAX_RECONCILIATION_JOBS = 32
 READINESS_TTL_SECONDS = 5
+MAX_REPLAY_OBSERVATIONS = 256
+REPLAY_OBSERVATION_RETRY_SECONDS = 1.0
 
 
 class ReferenceReceiver:
@@ -101,6 +103,10 @@ class ReferenceReceiver:
         columns = {row['name'] for row in self._db.execute('PRAGMA table_info(reconciliation_jobs)')}
         if 'deadline' not in columns:
             self._db.execute('ALTER TABLE reconciliation_jobs ADD COLUMN deadline REAL NOT NULL DEFAULT 0')
+        request_columns = {row['name'] for row in self._db.execute('PRAGMA table_info(requests)')}
+        if 'replay_observations' not in request_columns:
+            self._db.execute('ALTER TABLE requests ADD COLUMN replay_observations INTEGER NOT NULL DEFAULT 0')
+        self._replay_timers = {}
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="atp-reference-receiver")
         self._reconciliation_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="atp-reconciliation")
         self._readiness_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='atp-readiness')
@@ -144,6 +150,9 @@ class ReferenceReceiver:
         """Stop accepting work; existing durable operations retain their identity."""
         with self._lock:
             self._closing = True
+            for timer in self._replay_timers.values():
+                timer.cancel()
+            self._replay_timers.clear()
 
     def deployment_readiness(self):
         """Bounded HTTP observation; slow storage/provider checks run in workers."""
@@ -200,6 +209,60 @@ class ReferenceReceiver:
         future = self._executor.submit(self._execute, operation_id)
         self._pending.add(future)
         future.add_done_callback(self._pending.discard)
+
+    def _schedule_replay_observation(self, operation_id):
+        def resume():
+            with self._lock:
+                self._replay_timers.pop(operation_id, None)
+                if not self._closing:
+                    self._schedule(operation_id)
+        with self._lock:
+            if self._closing or operation_id in self._replay_timers:
+                return
+            timer = threading.Timer(REPLAY_OBSERVATION_RETRY_SECONDS, resume)
+            timer.daemon = True
+            self._replay_timers[operation_id] = timer
+            timer.start()
+
+    def _defer_replay_observation(self, operation_id, job, request, version, error):
+        if job is None:
+            return False
+        with self._service_lock:
+            states = [(job['operation_id'], self.service.jobs.formal_state(job['operation_id']))]
+            if isinstance(request.action, BoundedRefine):
+                states += [(row['child'], self.service.jobs.formal_state(row['child'])) for row in
+                    self.service.jobs.conn.execute("SELECT child FROM bounded_steps WHERE task=? AND status='reserved'", (job['operation_id'],))]
+            pending = [(child, state) for child, state in states if state.get('replay_request') and state.get('phase') == 'replay-started'
+                and state.get('proof_id') == request.action.proof_id]
+            if len(pending) != 1:
+                return False
+            child, state = pending[0]
+            authority = state['replay_lease']
+            if (not any(row.to_dict() == authority for row in self.service.store.active_leases(state['proof_id']))
+                    or self.service.store.head(state['proof_id'])[0] != authority['base_revision']):
+                return False
+            deadline = min(state['deadline'], authority['expires_at'])
+            if request.deadline is not None:
+                deadline = min(deadline, request.deadline.timestamp())
+            deadline = min(deadline, state.get('replay_observation_deadline', deadline))
+            state['replay_observation_deadline'] = deadline
+            self.service.jobs.save_formal(child, state)
+        with self._lock:
+            observations = self._db.execute('SELECT replay_observations FROM requests WHERE operation_id=?', (operation_id,)).fetchone()[0]
+            if observations >= MAX_REPLAY_OBSERVATIONS or time.time() >= deadline:
+                return False
+            self._db.execute('UPDATE requests SET replay_observations=replay_observations+1 WHERE operation_id=?', (operation_id,))
+        outcome = {'error_code': error.code, 'summary': error.public_summary,
+            'proof_id': state['proof_id'], 'run_id': state['run_id'], 'execution_settled': False}
+        with self._service_lock:
+            self.service.jobs.update(job['operation_id'], {**outcome, 'phase': 'replay-observation',
+                'lifecycle': 'running', 'transport_status': 'accepted', 'operation_id': job['operation_id']})
+        with self._lock:
+            current = self._db.execute('SELECT lifecycle FROM requests WHERE operation_id=?', (operation_id,)).fetchone()[0]
+        lifecycle = 'cancelling' if current == 'cancelling' else 'running'
+        self._finish(operation_id, lifecycle, version, outcome)
+        self._schedule_replay_observation(operation_id)
+        return True
 
     def _event(self, operation_id: str, event_type: str, version: int):
         self._db.execute("INSERT INTO events(event_id,operation_id,event_type,observation_version) VALUES (?,?,?,?)",
@@ -387,7 +450,7 @@ class ReferenceReceiver:
                     if request.deadline is not None and request.deadline <= datetime.now(timezone.utc):
                         raise StalePrecondition("request deadline elapsed during admission", request_id=request.request_id)
                     operation_id = uuid.uuid4().hex
-                    self._db.execute("INSERT INTO requests VALUES (?,?,?,?,?,?,?, ?,?)",
+                    self._db.execute("INSERT INTO requests(principal,workspace_id,request_id,fingerprint,body,operation_id,lifecycle,observation_version,result) VALUES (?,?,?,?,?,?,?,?,?)",
                                      (self.principal, self.workspace_id, request.request_id, digest, body,
                                       operation_id, "queued", 0, None))
                     self._event(operation_id, "queued", 0)
@@ -476,7 +539,8 @@ class ReferenceReceiver:
                     def cancelled():
                         with self._lock:
                             return self._db.execute('SELECT lifecycle FROM requests WHERE operation_id=?',
-                                (operation_id,)).fetchone()['lifecycle'] == 'cancelling'
+                                (operation_id,)).fetchone()['lifecycle'] == 'cancelling' or (
+                                request.deadline is not None and request.deadline <= datetime.now(timezone.utc))
                     if native_bounded:
                         action=request.action
                         outcome=self.service.bounded.run(job['operation_id'],action.proof_id,to_dict(action.policy),
@@ -510,6 +574,11 @@ class ReferenceReceiver:
             lifecycle = outcome.get('lifecycle') or ('failed' if outcome.get('phase') == 'failed'
                 or outcome.get('transport_status') == 'error' else 'succeeded')
         except Exception as exc:
+            from .formal_runtime import ReplayObservationPending, ReplayReconciliationRequired
+            if isinstance(exc, ReplayObservationPending):
+                if self._defer_replay_observation(operation_id, job, request, version, exc):
+                    return
+                exc = ReplayReconciliationRequired('original replay observation limit, deadline or authority expired')
             lifecycle = 'failed'
             outcome = {'error_code': getattr(exc, 'code', None) or type(exc).__name__,
                 'summary': getattr(exc, 'public_summary',

@@ -86,7 +86,7 @@ class MathsAIHTTPFormalATP(FormalATPAdapter):
         except TimeoutError as exc:
             raise MathsAIAPIError('formal transport deadline elapsed', code='FORMAL_TRANSPORT_TIMEOUT') from exc
         except (OSError, ValueError) as exc:
-            raise MathsAIAPIError(f'{method} {path}: {exc}') from exc
+            raise MathsAIAPIError(f'{method} {path}: {exc}', code='FORMAL_TRANSPORT_ERROR') from exc
         if status not in expected_statuses:
             detail, code = f'HTTP {status}', None
             try:
@@ -477,7 +477,7 @@ class MathsAIHTTPFormalATP(FormalATPAdapter):
                               {}, expected_statuses=frozenset({202}))
         return self._translate(snapshot, request)
 
-    def formal_replay(self, certificate, environment_hash, *, max_steps=None, wall_clock_ms=None):
+    def prepare_replay(self, certificate, environment_hash, *, max_steps=None, wall_clock_ms=None):
         # The binding artifact makes replay independent of this client's old memory.
         if not certificate.get("binding_artifact_hash"):
             raise MathsAIAPIError("v2 replay requires the certificate's durable binding_artifact_hash")
@@ -504,7 +504,15 @@ class MathsAIHTTPFormalATP(FormalATPAdapter):
                    "input_artifact_hash": snapshot["input_artifact_hash"],
                    "source_artifact_hash": snapshot["source_artifact_hash"], "budget": budget}
         _check("formal-replay-request", payload)
-        body = _check("formal-replay-attestation", self._call("POST", "/formal-replay", payload))
+        self.restore(binding, refresh=False)
+        return payload
+
+    def _accept_replay(self, payload, body):
+        _check("formal-replay-attestation", body)
+        request = self._known(payload["run_id"])
+        snapshot = self._snapshots[payload["run_id"]]
+        stored = snapshot["result"]["certificate"]
+        environment_hash = payload["environment_hash"]
         for key in ("run_id", "certificate_hash", "input_artifact_hash", "source_artifact_hash"):
             if body[key] != payload[key]:
                 raise MathsAIAPIError(f"replay attestation {key} mismatch")
@@ -524,6 +532,50 @@ class MathsAIHTTPFormalATP(FormalATPAdapter):
             result["certificate"]["replay_result"] = verdict
             self._latest[request["run_id"]] = result
         return verdict
+
+    def formal_replay(self, certificate, environment_hash, *, max_steps=None, wall_clock_ms=None):
+        payload = self.prepare_replay(certificate, environment_hash, max_steps=max_steps, wall_clock_ms=wall_clock_ms)
+        body = self._call("POST", "/formal-replay", payload)
+        return self._accept_replay(payload, body)
+
+    def replay_operation(self, payload, *, start=False):
+        """Read or idempotently start the original replay; GET never runs Lean.
+
+        The identity covers every input and the reserved allowance. A missing
+        endpoint is not evidence that the original replay never started.
+        """
+        _check("formal-replay-request", payload)
+        identity = content_hash(without_nulls(payload))
+        body = self._call("PUT" if start else "GET", "/formal-replays/" + identity,
+                          payload if start else None)
+        return self.validate_replay_operation(payload, body)
+
+    def validate_replay_operation(self, payload, body):
+        """Validate saved or fetched original evidence without launching work."""
+        _check("formal-replay-request", payload)
+        identity = content_hash(without_nulls(payload))
+        if (set(body) != {"format", "replay_id", "status", "request", "receipt"}
+                or body["format"] != "maths-ai-replay-operation-v1"
+                or body["replay_id"] != identity
+                or body["status"] not in {"not-started", "preparing", "running", "unknown", "completed"}):
+            raise MathsAIAPIError("invalid replay operation identity or status")
+        if body["status"] == "not-started":
+            if body["receipt"] is not None or (body["request"] is not None and without_nulls(body["request"]) != without_nulls(payload)):
+                raise MathsAIAPIError("not-started replay operation changed its original request")
+        else:
+            if without_nulls(body["request"]) != without_nulls(payload):
+                raise MathsAIAPIError("replay operation changed its request or allowance")
+            if body["status"] != "completed" and body["receipt"] is not None:
+                raise MathsAIAPIError("unsettled replay operation contains a receipt")
+        if body["status"] == "completed":
+            receipt = body["receipt"]
+            cost = receipt.get("verification_cost", {}) if isinstance(receipt, dict) else {}
+            used, allowance = cost.get("tactic_steps"), cost.get("allowance_max_steps")
+            if (used is not None and (type(used) is not int or not 0 <= used <= payload["budget"]["max_steps"])
+                    or allowance is not None and (type(allowance) is not int or not 0 < allowance <= payload["budget"]["max_steps"])):
+                raise MathsAIAPIError("replay receipt exceeds the original allowance")
+            self._accept_replay(payload, receipt)
+        return deepcopy(body)
 
     def run_snapshot(self, run_id):
         """Validated provider view for leased admission; the stable API stays canonical."""

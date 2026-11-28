@@ -31,6 +31,13 @@ class ReplayReconciliationRequired(FormalV2Error):
     public_summary = 'Independent replay delivery is uncertain; reconcile its receipt before authorizing another replay.'
 
 
+class ReplayObservationPending(FormalV2Error):
+    public_summary = 'The original replay receipt is pending; observation will resume without replacing its allowance.'
+
+    def __init__(self):
+        super().__init__(self.public_summary, code='FORMAL_REPLAY_OBSERVATION_PENDING')
+
+
 class LemmaUsageRejected(FormalV2Error):
     public_summary = 'Independent parent replay did not use the selected verified lemma; the parent remains unpromoted.'
 
@@ -281,6 +288,30 @@ class FormalWorkflow:
             self._save(operation, state)
         return receipt
 
+    def _observe_replay(self, client, payload):
+        try:
+            return client.replay_operation(payload)
+        except FormalV2Error as error:
+            if (error.status_code is not None and error.status_code >= 500
+                    or error.code in {'FORMAL_TRANSPORT_TIMEOUT', 'FORMAL_TRANSPORT_ERROR'}):
+                raise ReplayObservationPending() from error
+            raise ReplayReconciliationRequired('original replay receipt cannot be validated') from error
+        except OSError as error:
+            raise ReplayObservationPending() from error
+
+    def _authorize_replay_start(self, state):
+        # A known no-execution refusal can retry the same identity, but only
+        # under the original live authority, revision and native allowance.
+        with self.service.lock:
+            saved = state['replay_lease']
+            leases = self.service.store.active_leases(state['proof_id'])
+            if (not any(row.to_dict() == saved for row in leases)
+                    or self.service.store.head(state['proof_id'])[0] != saved['base_revision']):
+                raise FormalV2Error('original replay dispatch authority is no longer valid')
+            deadline = min(state['deadline'], saved['expires_at'], state.get('replay_observation_deadline', state['deadline']))
+            if time.time() >= deadline:
+                raise ReplayReconciliationRequired('original replay dispatch deadline elapsed')
+
     def _prepare(self, operation, proof, claim, budget, client, deployment, *, selection=None, replay_budget=None):
         identity, profile, selected = deployment
         service = self.service
@@ -517,7 +548,8 @@ class FormalWorkflow:
         if not cancelled() and result['disposition'] in {'stagnated', 'budget-exhausted'}:
             from .obstruction_runtime import prepare_obstruction_context
             prepare_obstruction_context(self, operation, state)
-        if cancelled() or result['disposition'] != 'proved-pending-replay':
+        observing_replay = state.get('phase') == 'replay-started' and state.get('replay_request')
+        if (cancelled() and not observing_replay) or result['disposition'] != 'proved-pending-replay':
             return self._report(state, lifecycle='cancelled' if cancelled() else 'succeeded')
         if self.config.mode != 'real':
             return self._report(state)  # Test-only evidence never promotes a claim.
@@ -525,7 +557,7 @@ class FormalWorkflow:
             certificate = next(e.dst_id for e in service.view.edges_from(run, 'PRODUCED_CERTIFICATE'))
             certificate_status = service.view.node(certificate).fields['status']
         if certificate_status == 'replay-pending':
-            if state['phase'] == 'replay-started' and 'receipt' not in state:
+            if state['phase'] == 'replay-started' and 'receipt' not in state and not state.get('replay_request'):
                 raise ReplayReconciliationRequired('replay delivery is uncertain; reconcile provider receipts before authorizing another replay')
             if 'replay_lease' not in state:
                 with service.lock:
@@ -533,17 +565,62 @@ class FormalWorkflow:
                         worker_class='replayer', selected_move_id=certificate, ttl_seconds=self.config.replay_wall_clock_ms / 1000 + 120)
                     state['replay_lease'] = checker.to_dict()
             independent = self.client()
+            independent.observation_deadline = min(state['deadline'], state['replay_lease']['expires_at'],
+                state.get('replay_observation_deadline', state['deadline']))
             independent.restore(state['binding'], refresh=False)
             _, canonical = independent.cached_evidence(run)
+            if state.get('replay_request'):
+                expected = independent.prepare_replay(canonical['certificate'], result['environment_hash'],
+                    max_steps=state['replay_steps'], wall_clock_ms=state['replay_wall_clock_ms'])
+                if state['replay_request'] != expected:
+                    raise FormalV2Error('saved replay identity or allowance changed')
             if 'receipt' not in state:
+                if not state.get('replay_request'):
+                    payload = independent.prepare_replay(canonical['certificate'], result['environment_hash'],
+                        max_steps=state['replay_steps'], wall_clock_ms=state['replay_wall_clock_ms'])
+                    try:
+                        independent.replay_operation(payload)
+                    except FormalV2Error as error:
+                        if error.status_code != 404:
+                            raise
+                    else:
+                        state['replay_request'] = payload
                 state['phase'] = 'replay-started'
                 self._save(operation, state)
-                try:
-                    state['receipt'] = independent.replay_attestation(canonical['certificate'], result['environment_hash'],
-                        max_steps=state['replay_steps'], wall_clock_ms=state['replay_wall_clock_ms'])
-                except (FormalV2Error, OSError) as error:
-                    raise ReplayReconciliationRequired('replay delivery is uncertain') from error
+                if state.get('replay_request'):
+                    original = self._observe_replay(independent, state['replay_request'])
+                    if original['status'] == 'not-started':
+                        if cancelled():
+                            state['phase'] = 'replay-not-started'
+                            self._save(operation, state)
+                            return self._report(state, lifecycle='cancelled')
+                        self._authorize_replay_start(state)
+                        try:
+                            original = independent.replay_operation(state['replay_request'], start=True)
+                        except (FormalV2Error, OSError):
+                            # A lost PUT response authorizes observation only.
+                            original = self._observe_replay(independent, state['replay_request'])
+                    if original['status'] in {'not-started', 'preparing', 'running'}:
+                        raise ReplayObservationPending()
+                    if original['status'] != 'completed':
+                        raise ReplayReconciliationRequired('original replay execution is unknown')
+                    state['receipt'] = original['receipt']
+                    state['replay_operation_artifact'] = _Artifacts(service).put(canonical_json(original))
+                else:
+                    self._authorize_replay_start(state)
+                    try:
+                        state['receipt'] = independent.replay_attestation(canonical['certificate'], result['environment_hash'],
+                            max_steps=state['replay_steps'], wall_clock_ms=state['replay_wall_clock_ms'])
+                    except (FormalV2Error, OSError) as error:
+                        raise ReplayReconciliationRequired('replay delivery is uncertain') from error
                 self._save(operation, state)
+            if state.get('replay_request'):
+                # A complete saved envelope is sufficient even if the provider
+                # is unavailable after receipt delivery. Recheck every binding.
+                raw = _Artifacts(service).get(state['replay_operation_artifact'])
+                validated = independent.validate_replay_operation(state['replay_request'], json.loads(raw))
+                if validated['status'] != 'completed' or validated['receipt'] != state['receipt']:
+                    raise ReplayReconciliationRequired('saved replay receipt differs from original operation')
             with service.lock:
                 if state['receipt']['status'] == 'inconclusive':
                     state['receipt_artifact'] = service.artifacts.put(canonical_json(state['receipt']))

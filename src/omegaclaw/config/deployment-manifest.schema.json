@@ -136,7 +136,9 @@
         "patch",
         "paired_manifest",
         "deployment",
-        "profile"
+        "profile",
+        "replay_patch",
+        "replay_manifest"
       ],
       "properties": {
         "source": {
@@ -153,6 +155,12 @@
         },
         "profile": {
           "const": "constructed-best-first-v1"
+        },
+        "replay_patch": {
+          "$ref": "#/$defs/file"
+        },
+        "replay_manifest": {
+          "$ref": "#/$defs/file"
         }
       }
     },

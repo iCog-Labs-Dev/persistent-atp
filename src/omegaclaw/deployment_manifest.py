@@ -63,12 +63,16 @@ def load_manifest(path, *, root, require_build_inputs=False):
     if any("native" in flag for flag in value["native"]["rustflags"]):
         raise ValueError("runtime manifest must declare an explicit portable CPU target")
     records = [*value["inputs"], value["native"]["cargo_lock"],
-        value["provider"]["patch"], value["provider"]["paired_manifest"]]
+        value["provider"]["patch"], value["provider"]["paired_manifest"],
+        value["provider"]["replay_patch"], value["provider"]["replay_manifest"]]
     for record in records:
         checked_file(root, record)
     paired = json.loads(checked_file(root, value["provider"]["paired_manifest"]).read_text())
     if paired["patch_sha256"] != value["provider"]["patch"]["sha256"] or paired["action_profile"] != value["provider"]["profile"]:
         raise ValueError("provider patch/profile differs from its paired source manifest")
+    receipts = json.loads(checked_file(root, value['provider']['replay_manifest']).read_text())
+    if receipts['patch_sha256'] != value['provider']['replay_patch']['sha256']:
+        raise ValueError('provider replay patch differs from its source manifest')
     if require_build_inputs and any(image is None for image in value["images"].values()):
         raise ValueError("base image digests are unresolved; native/application image promotion is blocked")
     return value

@@ -923,6 +923,10 @@ def test_lost_replay_receipt_requires_reconciliation_without_second_replay(provi
     service, receiver = configured(tmp_path / 'receiver', deployment, mode='real')
     transport = MathsAIHTTPFormalATP._transport
     def lose_receipt(*args, **kwargs):
+        # This negative control represents a legacy provider without the
+        # receipt extension. New-provider recovery is tested separately.
+        if args[2].startswith('/formal-replays/'):
+            raise FormalV2Error('legacy receipt lookup is unavailable', status_code=404)
         value = transport(*args, **kwargs)
         if args[2] == '/formal-replay':
             raise FormalV2Error('injected lost replay receipt')

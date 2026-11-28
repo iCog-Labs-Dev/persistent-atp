@@ -1,0 +1,290 @@
+--- a/maths_ai/formal/store.py
++++ b/maths_ai/formal/store.py
+@@ -79,6 +79,16 @@
+ );
+ """
+ 
++# Separate operational replay identities do not change search accounting.
++REPLAY_OPERATIONS = """
++CREATE TABLE IF NOT EXISTS replay_operations (
++    replay_id TEXT PRIMARY KEY,
++    request_json TEXT NOT NULL,
++    status TEXT NOT NULL,
++    receipt_json TEXT
++);
++"""
++
+ ACTIVE = ("admitting", "queued", "running", "cancelling")
+ 
+ 
+@@ -166,6 +176,7 @@
+         self._db.execute("PRAGMA journal_mode=WAL")
+         self._db.execute("PRAGMA synchronous=FULL")
+         self._db.executescript(SCHEMA)
++        self._db.executescript(REPLAY_OPERATIONS)
+         if "selection_json" not in {row[1] for row in self._db.execute("PRAGMA table_info(runs)")}:
+             self._db.execute("ALTER TABLE runs ADD COLUMN selection_json TEXT")
+         columns = {row[1] for row in self._db.execute("PRAGMA table_info(attempts)")}
+@@ -351,7 +362,7 @@
+ 
+     # Replays -------------------------------------------------------------------
+ 
+-    def add_replay(self, run_id: str, status: str, attestation: dict[str, Any]) -> int:
++    def add_replay(self, run_id: str, status: str, attestation: dict[str, Any], *, replay_id=None) -> int:
+         with self._lock:
+             self._db.execute("BEGIN IMMEDIATE")
+             try:
+@@ -363,6 +374,13 @@
+                     "INSERT INTO replays (run_id, replay, at, status, attestation_json) VALUES (?, ?, ?, ?, ?)",
+                     (run_id, number, time.time(), status, json.dumps(attestation, sort_keys=True)),
+                 )
++                if replay_id is not None:
++                    updated = self._db.execute(
++                        "UPDATE replay_operations SET status='completed', receipt_json=? WHERE replay_id=? AND status IN ('preparing','running')",
++                        (json.dumps(attestation, sort_keys=True), replay_id),
++                    )
++                    if updated.rowcount != 1:
++                        raise RuntimeError("replay operation lost its original reservation")
+                 self._db.execute("COMMIT")
+             except BaseException:
+                 self._db.execute("ROLLBACK")
+@@ -380,3 +398,49 @@
+              "attestation": json.loads(row["attestation_json"])}
+             for row in rows
+         ]
++
++    def recover_replay_operations(self):
++        # An interrupted native process cannot be inferred to have succeeded.
++        self._write([("UPDATE replay_operations SET status=CASE status WHEN 'preparing' THEN 'not-started' ELSE 'unknown' END WHERE status IN ('preparing','running')", ())])
++
++    def replay_operation(self, replay_id):
++        with self._lock:
++            row = self._db.execute("SELECT * FROM replay_operations WHERE replay_id=?", (replay_id,)).fetchone()
++        return {"format": "maths-ai-replay-operation-v1", "replay_id": replay_id,
++                "status": row["status"] if row else "not-started",
++                "request": json.loads(row["request_json"]) if row else None,
++                "receipt": json.loads(row["receipt_json"]) if row and row["receipt_json"] else None}
++
++    def reserve_replay_operation(self, replay_id, request):
++        raw = json.dumps(request, sort_keys=True)
++        with self._lock:
++            self._db.execute("BEGIN IMMEDIATE")
++            try:
++                created = self._db.execute(
++                    "INSERT OR IGNORE INTO replay_operations VALUES (?, ?, 'preparing', NULL)", (replay_id, raw)
++                ).rowcount == 1
++                if not created:
++                    row = self._db.execute("SELECT * FROM replay_operations WHERE replay_id=?", (replay_id,)).fetchone()
++                    if row["status"] == "not-started" and row["request_json"] == raw:
++                        created = self._db.execute(
++                            "UPDATE replay_operations SET status='preparing' WHERE replay_id=? AND status='not-started'",
++                            (replay_id,),
++                        ).rowcount == 1
++                self._db.execute("COMMIT")
++            except BaseException:
++                self._db.execute("ROLLBACK")
++                raise
++        return created
++
++    def start_replay_operation(self, replay_id):
++        with self._lock:
++            changed = self._db.execute(
++                "UPDATE replay_operations SET status='running' WHERE replay_id=? AND status='preparing'", (replay_id,)
++            ).rowcount
++        if changed != 1:
++            raise RuntimeError("replay lost its original native dispatch reservation")
++
++    def fail_replay_operation(self, replay_id):
++        # Preflight refusal proves native work never began. After the durable
++        # native-start marker, exceptions must retain uncertainty without retry.
++        self._write([("UPDATE replay_operations SET status=CASE status WHEN 'preparing' THEN 'not-started' ELSE 'unknown' END WHERE replay_id=? AND status IN ('preparing','running')", (replay_id,))])
+--- a/maths_ai/formal/service.py
++++ b/maths_ai/formal/service.py
+@@ -99,6 +99,7 @@
+         self._cleanup: dict[str, asyncio.Task] = {}
+         self._blocked_backends: set[str] = set()
+         self._recover()
++        self.runs.recover_replay_operations()
+ 
+     # Lifecycle -----------------------------------------------------------------
+ 
+@@ -571,9 +572,27 @@
+         await asyncio.sleep(0)
+         return self.get(run_id)
+ 
++    async def replay_operation(self, replay_id, request):
++        payload = request.model_dump(mode="json", exclude_none=True)
++        if replay_id != object_ref(payload):
++            raise FormalError(409, "replay-conflict", "Replay identity differs from original request and allowance.")
++        created = self.runs.reserve_replay_operation(replay_id, payload)
++        saved = self.runs.replay_operation(replay_id)
++        if saved["request"] != payload:
++            raise FormalError(409, "replay-conflict", "Replay identity is already bound.")
++        if created:
++            # Reservation precedes all native work. Exceptions retain uncertainty;
++            # repeating PUT or restarting cannot launch replacement work.
++            try:
++                await self.replay(request, replay_id=replay_id)
++            except BaseException:
++                self.runs.fail_replay_operation(replay_id)
++                raise
++        return self.runs.replay_operation(replay_id)
++
+     # Replay ----------------------------------------------------------------------
+ 
+-    async def replay(self, request: FormalReplayRequest) -> dict[str, Any]:
++    async def replay(self, request: FormalReplayRequest, *, replay_id=None) -> dict[str, Any]:
+         record = self.runs.get(request.run_id)
+         if record is None:
+             raise FormalError(404, "run-not-found", f"No run {request.run_id}.")
+@@ -603,7 +622,7 @@
+                 "environment_hash": env_hash, "backend": record.backend,
+                 "verification_cost": cost,
+             }).model_dump(mode="json")
+-            self.runs.add_replay(record.run_id, status, attestation)
++            self.runs.add_replay(record.run_id, status, attestation, replay_id=replay_id)
+             return attestation
+ 
+         try:
+@@ -636,6 +655,8 @@
+         wall_ms = min(request.budget.wall_clock_ms or deployment.verification_wall_clock_ms,
+                       deployment.verification_wall_clock_ms)
+         started = time.monotonic()
++        if replay_id is not None:
++            self.runs.start_replay_operation(replay_id)
+         outcome = await backend.verify(
+             certificate, statement=manifest["statement"], max_steps=max_steps, timeout_s=wall_ms / 1000.0,
+         )
+--- a/maths_ai/formal/routes.py
++++ b/maths_ai/formal/routes.py
+@@ -124,4 +124,16 @@
+         except FormalError as exc:
+             return _error(exc.status, exc.category, exc.detail)
+ 
++    @router.get("/formal-replays/{replay_id}")
++    async def replay_status(replay_id: str, request: Request):
++        return JSONResponse(content=get_service(request).runs.replay_operation(replay_id))
++
++    @router.put("/formal-replays/{replay_id}")
++    async def replay_original(replay_id: str, request: Request):
++        try:
++            payload = await _body(request, FormalReplayRequest)
++            return JSONResponse(content=await get_service(request).replay_operation(replay_id, payload))
++        except FormalError as exc:
++            return _error(exc.status, exc.category, exc.detail)
++
+     return router
+--- /dev/null
++++ b/maths_ai/formal/tests/test_replay_receipts.py
+@@ -0,0 +1,111 @@
++"""Durable replay reservations and atomic full receipts; no native assets required."""
++from concurrent.futures import ThreadPoolExecutor
++from maths_ai.formal.store import FormalRunStore
++
++
++def test_completed_receipt_survives_restart_and_cannot_reserve_again(tmp_path):
++    path = tmp_path / 'runs.sqlite3'
++    store = FormalRunStore(path)
++    payload = {'run_id': 'p/run', 'budget': {'max_steps': 3}}
++    assert store.reserve_replay_operation('id', payload)
++    receipt = {'status': 'verified', 'verification_cost': {'tactic_steps': 1}}
++    store.add_replay('p/run', 'verified', receipt, replay_id='id')
++    store.close()
++    store = FormalRunStore(path)
++    store.recover_replay_operations()
++    assert store.replay_operation('id')['receipt'] == receipt
++    assert not store.reserve_replay_operation('id', payload)
++    assert len(store.replays('p/run')) == 1
++    store.close()
++
++
++def test_interrupted_replay_stays_unknown_without_replacement(tmp_path):
++    path = tmp_path / 'runs.sqlite3'
++    store = FormalRunStore(path)
++    assert store.replay_operation('id')['status'] == 'not-started'
++    assert store.reserve_replay_operation('id', {'budget': {'max_steps': 3}})
++    assert store.replay_operation('id')['status'] == 'preparing'
++    store.start_replay_operation('id')
++    assert store.replay_operation('id')['status'] == 'running'
++    store.close()
++    store = FormalRunStore(path)
++    store.recover_replay_operations()
++    assert store.replay_operation('id')['status'] == 'unknown'
++    assert not store.reserve_replay_operation('id', {})
++    assert not store.replays('p/run')
++    store.close()
++
++
++def test_concurrent_delivery_reserves_one_native_replay(tmp_path):
++    store = FormalRunStore(tmp_path / 'runs.sqlite3')
++    with ThreadPoolExecutor(max_workers=4) as pool:
++        assert sum(pool.map(lambda _: store.reserve_replay_operation('id', {}), range(20))) == 1
++    store.close()
++
++
++def test_preparing_operation_can_resume_after_restart_before_native_dispatch(tmp_path):
++    path = tmp_path / 'runs.sqlite3'
++    store = FormalRunStore(path)
++    request = {'budget': {'max_steps': 3}}
++    assert store.reserve_replay_operation('id', request)
++    store.close()
++    store = FormalRunStore(path)
++    store.recover_replay_operations()
++    assert store.replay_operation('id')['status'] == 'not-started'
++    assert store.reserve_replay_operation('id', request)
++    assert not store.reserve_replay_operation('id', request)
++    store.close()
++
++
++def test_preflight_refusal_retries_original_identity_after_backend_recovery(tmp_path):
++    import asyncio
++    from maths_ai.formal.service import FormalService, FormalError, object_ref
++    from maths_ai.formal.contract import FormalReplayRequest
++    service = FormalService.__new__(FormalService)
++    service.runs = FormalRunStore(tmp_path / 'runs.sqlite3')
++    request = FormalReplayRequest.model_validate({'protocol_version': 2, 'run_id': 'p/fr-1',
++        'certificate_hash': 'sha256:' + 'a'*64, 'input_artifact_hash': 'sha256:' + 'b'*64,
++        'source_artifact_hash': 'sha256:' + 'c'*64, 'environment_hash': 'sha256:' + 'd'*64,
++        'budget': {'max_steps': 3, 'wall_clock_ms': 1000}})
++    identity = object_ref(request.model_dump(mode='json', exclude_none=True))
++    calls = []
++    async def unavailable(*args, **kwargs):
++        raise FormalError(503, 'backend-unavailable', 'no native work started')
++    service.replay = unavailable
++    import pytest
++    with pytest.raises(FormalError): asyncio.run(service.replay_operation(identity, request))
++    assert service.runs.replay_operation(identity)['status'] == 'not-started'
++    async def native(*args, replay_id, **kwargs):
++        service.runs.start_replay_operation(replay_id)
++        calls.append(replay_id)
++        service.runs.add_replay(request.run_id, 'verified', {'status': 'verified'}, replay_id=replay_id)
++    service.replay = native
++    assert asyncio.run(service.replay_operation(identity, request))['status'] == 'completed'
++    assert asyncio.run(service.replay_operation(identity, request))['status'] == 'completed'
++    assert calls == [identity]
++    service.runs.close()
++
++
++def test_exception_after_native_start_stays_unknown_and_never_dispatches_again(tmp_path):
++    import asyncio
++    from maths_ai.formal.service import FormalService, object_ref
++    from maths_ai.formal.contract import FormalReplayRequest
++    import pytest
++    service = FormalService.__new__(FormalService)
++    service.runs = FormalRunStore(tmp_path / 'runs.sqlite3')
++    request = FormalReplayRequest.model_validate({'protocol_version': 2, 'run_id': 'p/fr-1',
++        'certificate_hash': 'sha256:' + 'a'*64, 'input_artifact_hash': 'sha256:' + 'b'*64,
++        'source_artifact_hash': 'sha256:' + 'c'*64, 'environment_hash': 'sha256:' + 'd'*64,
++        'budget': {'max_steps': 3, 'wall_clock_ms': 1000}})
++    identity = object_ref(request.model_dump(mode='json', exclude_none=True))
++    calls = []
++    async def interrupted(*args, replay_id, **kwargs):
++        service.runs.start_replay_operation(replay_id)
++        calls.append(replay_id)
++        raise RuntimeError('native response is unknown')
++    service.replay = interrupted
++    with pytest.raises(RuntimeError): asyncio.run(service.replay_operation(identity, request))
++    assert service.runs.replay_operation(identity)['status'] == 'unknown'
++    assert asyncio.run(service.replay_operation(identity, request))['status'] == 'unknown'
++    assert calls == [identity]
++    service.runs.close()

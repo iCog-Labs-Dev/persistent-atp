@@ -1,0 +1,44 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ReplayOperationV1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "format",
+    "replay_id",
+    "status",
+    "request",
+    "receipt"
+  ],
+  "properties": {
+    "format": {
+      "const": "maths-ai-replay-operation-v1"
+    },
+    "replay_id": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "status": {
+      "enum": [
+        "not-started",
+        "preparing",
+        "running",
+        "unknown",
+        "completed"
+      ]
+    },
+    "request": {
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "receipt": {
+      "type": [
+        "object",
+        "null"
+      ]
+    }
+  },
+  "$id": "https://persistent-atp.org/schemas/replay-operation.schema.json"
+}

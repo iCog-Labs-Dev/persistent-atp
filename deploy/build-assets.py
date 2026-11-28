@@ -86,6 +86,14 @@ def main():
         for name, expected in paired['files'].items():
             if hashlib.sha256((provider / name).read_bytes()).hexdigest() != expected:
                 raise ValueError('paired provider source mismatch: ' + name)
+        receipts = json.loads((ROOT / manifest['provider']['replay_manifest']['path']).read_text())
+        for name, expected in receipts['base_files'].items():
+            if hashlib.sha256((provider / name).read_bytes()).hexdigest() != expected:
+                raise ValueError('replay extension base source mismatch: ' + name)
+        run('git', 'apply', str(ROOT / manifest['provider']['replay_patch']['path']), cwd=provider)
+        for name, expected in receipts['files'].items():
+            if hashlib.sha256((provider / name).read_bytes()).hexdigest() != expected:
+                raise ValueError('replay extension source mismatch: ' + name)
         run('uv', 'sync', '--locked', '--extra', 'cpu', '--project', str(provider), '--python', sys.executable)
 
 

@@ -120,6 +120,9 @@ def test_a_lost_replay_response_retains_reservation_and_never_replays_again(boun
     original=MathsAIHTTPFormalATP._call
     lost=[]
     def lose(client,method,path,*args,**kwargs):
+        if path.startswith('/formal-replays/'):
+            from mathproof.maths_ai_http import MathsAIAPIError
+            raise MathsAIAPIError('legacy receipt lookup is unavailable',status_code=404)
         result=original(client,method,path,*args,**kwargs)
         if path=='/formal-replay' and not lost:
             lost.append(True);raise OSError('lost completed native replay response')

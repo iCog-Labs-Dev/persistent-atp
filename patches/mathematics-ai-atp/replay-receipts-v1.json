@@ -1,0 +1,16 @@
+{
+  "format": "persistent-atp-paired-replay-receipts-v1",
+  "protocol": "maths-ai-replay-operation-v1",
+  "patch_sha256": "ae761f489a7d69153b82698370d9a51254933111220d33d10947b73eb7e2b05e",
+  "base_files": {
+    "maths_ai/formal/store.py": "d48b4f51c0a95385d7d4e9ff9da0978a8daf027685bc91c0f5dff876767ce45e",
+    "maths_ai/formal/service.py": "75ab59e9971368d407969405a826ebec7263843befdad5d37d1081ee873010fc",
+    "maths_ai/formal/routes.py": "cfff954088418dd1a5ab49bc3283d0547b7ca4ccbb756203e523513815de0735"
+  },
+  "files": {
+    "maths_ai/formal/store.py": "80601d10d27659df7fea2c6c77e42949254a502802356d1aaccab9985c7d3f22",
+    "maths_ai/formal/service.py": "07b74600f5cb113ea483a2dde85da4e3d0851a8b1d15062ce51f811e7fd1d44b",
+    "maths_ai/formal/routes.py": "a20fc40cfeefb66c6fd20e64b46879748fda17cb53c35301e2183b5398def201",
+    "maths_ai/formal/tests/test_replay_receipts.py": "7de1a12e7cebefc05e6c066aed7d57784fa78eea289a716619de29164227ce4e"
+  }
+}

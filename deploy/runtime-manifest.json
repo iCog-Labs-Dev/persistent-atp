@@ -68,7 +68,15 @@
       "sha256": "f93f1acafe910b49056cdcee33828bccd3996292ac2a47a64fdd4bafc6b69f58"
     },
     "deployment": "constructed",
-    "profile": "constructed-best-first-v1"
+    "profile": "constructed-best-first-v1",
+    "replay_patch": {
+      "path": "patches/mathematics-ai-atp/replay-receipts-v1.patch",
+      "sha256": "ae761f489a7d69153b82698370d9a51254933111220d33d10947b73eb7e2b05e"
+    },
+    "replay_manifest": {
+      "path": "patches/mathematics-ai-atp/replay-receipts-v1.json",
+      "sha256": "a1e5e49f1a115aaa8e24de23b7e536dc990e1cf1dfadf0285b92882404d65621"
+    }
   },
   "assets": {
     "gnn": {
