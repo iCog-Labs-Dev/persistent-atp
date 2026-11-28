@@ -1,0 +1,145 @@
+"""Read-only refinement acceptance over a hash-checked receiver export.
+
+This inspects retained verification evidence. It does not run Lean or grant
+verification authority. Live model execution must be supplied by the deployment.
+"""
+import json
+from types import SimpleNamespace
+
+from commit_gate.apply import apply_ops
+from commit_gate.ops import ops_from_dicts
+from commit_gate.state import MemoryView
+from .export import check_export
+from .lemma_reuse import _artifact, _node
+from .refinement_evidence import budget_evidence, verified_claim
+
+
+def exported_service(raw):
+    check_export(raw)
+    bundle = json.loads(raw)
+    view = MemoryView()
+    for event in bundle['events']:
+        apply_ops(view, ops_from_dicts(event['ops']))
+    blobs = {key: bytes.fromhex(value) for key, value in bundle['artifacts'].items()}
+    return bundle, SimpleNamespace(view=view, artifacts=SimpleNamespace(get=blobs.__getitem__))
+
+
+def bounded_operation(final, operations):
+    """Resolve the compact coordinator cycle through its original public ref."""
+    cycle = final.get('cycle') or {}
+    ref = (final.get('operations') or {}).get('bounded-refinement')
+    execution = (final.get('operation_execution') or {}).get('bounded-refinement') or {}
+    matches = [row for row in operations if row.get('ref') == ref] if ref else []
+    if len(matches) != 1:
+        raise ValueError('bounded audit requires the complete original receiver operation')
+    snapshot = matches[0]
+    outcome = snapshot.get('result') or {}
+    if (snapshot.get('lifecycle') != 'succeeded' or snapshot.get('proof_id') != final['proof_id']
+            or execution.get('operation_ref') != ref or execution.get('request_id') != snapshot.get('request_id')
+            or execution.get('execution_settled') is not True or outcome.get('execution_settled') is not True
+            or outcome.get('proof_id') != final['proof_id']
+            or outcome.get('revision') != final['revision'] or outcome.get('event_hash') != final['event_hash']
+            or snapshot.get('project_revision') != final['revision'] or snapshot.get('journal_hash') != final['event_hash']):
+        raise ValueError('bounded operation differs from settled coordinator authority')
+    for key in ('bounded_audit_artifact', 'bounded_usage', 'cycles_used', 'research_used', 'reason'):
+        if key not in cycle or cycle[key] != outcome.get(key):
+            raise ValueError('compact cycle differs from complete bounded operation: ' + key)
+    if ('operation_id' in cycle or 'operation_id' in outcome) and cycle.get('operation_id') != outcome.get('operation_id'):
+        raise ValueError('compact cycle differs from complete bounded operation identity')
+    if any(final.get(key) != outcome.get(key) for key in ('reason', 'cycles_used', 'research_used')):
+        raise ValueError('bounded operation differs from coordinator attempt counts')
+    return outcome
+
+
+def bounded_audit(service, proof, outcome):
+    ref = outcome.get('bounded_audit_artifact')
+    if not ref or not any(e.dst_id == ref for e in service.view.edges_from(proof + '/c-1', 'HAS_ARTIFACT')):
+        raise ValueError('refinement lacks its committed bounded audit')
+    report = json.loads(_artifact(service, ref))
+    if (report.get('format') != 'persistent-atp-bounded-refinement-v1' or report.get('proof_id') != proof
+            or not isinstance(report.get('task_operation_id'), str) or not report['task_operation_id']
+            or outcome.get('operation_id', report['task_operation_id']) != report['task_operation_id']
+            or report.get('reason') != outcome.get('reason') or report.get('usage') != outcome.get('bounded_usage')):
+        raise ValueError('bounded audit differs from original receiver operation')
+    return report
+
+
+def assess_refinement_export(raw, final, policy, *, literal_target, operations=()):
+    bundle, service = exported_service(raw)
+    proof = bundle['proof_id']
+    if (final.get('proof_id') != proof or final.get('formal_verified') is not True
+            or final.get('execution_settled') is not True
+            or [final.get('revision'), final.get('event_hash')] != bundle['head']):
+        raise ValueError('refinement final report differs from settled receiver authority')
+    parent_claim = _node(service, proof + '/c-1', 'Claim')
+    if parent_claim.fields.get('claim_text') != literal_target:
+        raise ValueError('refinement changed the literal parent theorem')
+    outcome = bounded_operation(final, operations)
+    report = bounded_audit(service, proof, outcome)
+    if report.get('policy') != policy:
+        raise ValueError('refinement audit differs from original task limits')
+    steps = report.get('steps') or []
+    if [row['step'] for row in steps] != ['initial', 'research', 'formalize', 'verify', 'refine']:
+        raise ValueError('verified refinement requires research, candidate verification and a subsequent parent attempt')
+    accounting = budget_evidence(policy, steps)
+    if (not accounting['all_children_settled'] or report.get('usage') != accounting['usage']
+            or outcome.get('bounded_usage') != accounting['usage']
+            or final.get('cycles_used') != 2 or final.get('research_used') != 1):
+        raise ValueError('refinement accounting or attempt counts differ')
+    selected = report.get('selection') or {}
+    hypothesis = _node(service, selected.get('id'), 'SpeculativeHypothesis')
+    if hypothesis.fields.get('candidate_kind') != 'mathematical-claim' or selected.get('fields') != dict(hypothesis.fields):
+        raise ValueError('refinement did not select the original mathematical candidate')
+    research = json.loads(_artifact(service, hypothesis.fields['result_artifact']))
+    initial = outcome.get('initial_result') or {}
+    obstructions = {r['obstruction_id'] for r in initial.get('obstruction_contexts', [])}
+    obstruction = _node(service, research.get('obstruction_id'), 'Obstruction')
+    if (initial.get('mathematical_disposition') not in {'stagnated', 'budget-exhausted'}
+            or obstruction.fields.get('kind') not in {'search-policy', 'resource'}
+            or obstruction.fields.get('formal_run_id') != initial.get('run_id')
+            or research.get('formal_run_id') != initial.get('run_id')
+            or _node(service, initial.get('run_id'), 'FormalRun').fields.get('status') not in {'stagnated', 'budget-exhausted'}
+            or obstruction.node_id not in obstructions
+            or obstruction.node_id not in hypothesis.fields.get('source_ids', [])
+            or parent_claim.node_id not in hypothesis.fields.get('source_ids', [])
+            or research.get('format') != 'omega-lemma-bridge-result-v1'
+            or research.get('proof_id') != proof or research.get('claim_id') != parent_claim.node_id
+            or research.get('operation_id') != steps[1]['child']
+            or research.get('provider') not in {'DeepSeek', 'ASIOne'}):
+        raise ValueError('refinement lacks obstruction-bound research execution')
+    candidates = {e.dst_id for e in service.view.edges_from(hypothesis.node_id, 'PROMOTED_TO')}
+    dependencies = {e.dst_id for e in service.view.edges_from(parent_claim.node_id, 'DEPENDS_ON')}
+    if len(candidates) != 1 or not candidates <= dependencies:
+        raise ValueError('selected candidate was not admitted as the parent dependency')
+    candidate_id = next(iter(candidates))
+    candidate = verified_claim(service, proof, candidate_id)
+    parent = verified_claim(service, proof, parent_claim.node_id)
+    if candidate['certificate_id'] == parent['certificate_id']:
+        raise ValueError('candidate and parent require separate independent replay')
+    declaration = _node(service, parent['declaration_id'], 'FormalDeclaration')
+    binding_ref = declaration.fields['lemma_reuse_artifact']
+    binding = json.loads(_artifact(service, binding_ref))
+    if any(binding.get(k) != v for k, v in candidate.items() if k in {
+            'claim_id', 'certificate_id', 'declaration_id', 'replay_id', 'environment_hash', 'lean_name'}):
+        raise ValueError('parent input does not bind the selected verified candidate')
+    if binding.get('native_replay_source_hash') != candidate['native_source_hash']:
+        raise ValueError('reused candidate replay source changed')
+    for record in binding.get('records', []):
+        node = _node(service, record['id'], record['label'])
+        if dict(node.fields) != record['fields']:
+            raise ValueError('reused candidate record changed')
+    audit_ref = outcome.get('lemma_use_audit_artifact')
+    audit = json.loads(_artifact(service, audit_ref))
+    expected = {'format': 'persistent-atp-lemma-use-audit-v1', 'claim_id': parent_claim.node_id,
+        'certificate_id': parent['certificate_id'], 'certificate_hash': parent['certificate_hash'],
+        'environment_hash': parent['environment_hash'], 'source_artifact_hash': parent['source_artifact_hash'],
+        'source_hash': parent['native_source_hash'], 'lemma_binding_artifact': binding_ref,
+        'parent_name': parent['lean_name'], 'lemma_name': candidate['lean_name'], 'used': True, 'exit_code': 0}
+    if (any(audit.get(k) != v for k, v in expected.items())
+            or audit.get('audit_environment') != binding.get('audit_environment')
+            or not any(e.dst_id == audit_ref for e in service.view.edges_from(parent_claim.node_id, 'HAS_ARTIFACT'))):
+        raise ValueError('parent independent replay lacks a bound successful actual-use audit')
+    return {'mathematical_outcome': 'verified-refinement', 'formal_verified': True,
+        'execution_settled': True, 'candidate': candidate, 'parent': parent,
+        'research_provider': research['provider'], 'accounting': accounting,
+        'usage_audit_artifact': audit_ref, 'live_model_execution': 'requires deployment provenance'}

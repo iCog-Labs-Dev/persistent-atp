@@ -35,7 +35,7 @@ def main(argv=None):
     parser.add_argument('--receiver', default='http://receiver:8765')
     parser.add_argument('--token-file', default='/installation/receiver-token')
     parser.add_argument('--output', default='/evidence')
-    parser.add_argument('--expect', choices=('verified', 'unverified'), default='verified')
+    parser.add_argument('--expect', choices=('operational', 'verified', 'verified-refinement', 'unverified'), default='verified')
     parser.add_argument('--timeout', type=int, default=600)
     parser.add_argument('--policy', help='operator-owned bounded refinement budget JSON')
     parser.add_argument('--expect-reason', help='required terminal coordinator reason, e.g. for a budget control')
@@ -88,12 +88,18 @@ def main(argv=None):
         else:
             raise TimeoutError('deployed task did not produce a correlated terminal reply')
         proof = final['proof_id']
+        # The human-facing cycle is deliberately compact. Fetch the original
+        # complete receiver operations after terminal delivery, including data
+        # omitted by the coordinator formatter.
+        operations = request(args.receiver + '/v2/operations/reference?active_only=false', token=token)
+        save('operations.json', operations)
+        result['operation_evidence'] = 'operations.json'
         status = request(args.receiver + '/v2/status/reference/' + proof, token=token)
         result.update(status=status, export=asyncio.run(export_proof(args.receiver, token, proof, output,
             trusted_http_hosts=args.trusted_http_host)))
         if final.get('execution_settled') is not True:
             raise ValueError('deployed task execution remains unsettled')
-        if status['formal_verified'] is not (args.expect == 'verified'):
+        if args.expect != 'operational' and status['formal_verified'] is not (args.expect != 'unverified'):
             raise ValueError('deployed mathematical outcome differs from expectation')
         if (final.get('formal_verified') != status['formal_verified']
                 or final.get('revision') != status['revision'] or final.get('event_hash') != status['journal_hash']):
@@ -104,6 +110,10 @@ def main(argv=None):
             raise ValueError('terminal coordinator reason differs from expectation')
         if status['literal_target'] != spec['theorem']:
             raise ValueError('deployed task changed the literal theorem')
+        if args.expect == 'verified-refinement':
+            from .deployed_refinement import assess_refinement_export
+            result['refinement'] = assess_refinement_export((output / 'proof-export.json').read_bytes(), final,
+                task['refinement_budget'], literal_target=spec['theorem'], operations=operations)
         result['passed'] = True
         return 0
     except Exception as error:
