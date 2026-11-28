@@ -1,5 +1,6 @@
 """Coverage preserves every selected attempt, identities, failures and evidence."""
 import json
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -114,6 +115,45 @@ def test_container_consumes_the_exact_immutable_custom_input(tmp_path):
     assert report['passed'] is True
     assert report['cases'][0]['spec_sha256'] == 'sha256:' + sha256(raw).hexdigest()
     assert (tmp_path / 'new/custom/theorem-spec-input.json').read_bytes() == raw
+
+
+@pytest.mark.parametrize('cleanup_failure', ['exit-code', 'os-error', 'timeout', None])
+def test_next_case_requires_successful_teardown_and_retains_failure_evidence(tmp_path, cleanup_failure):
+    (tmp_path / 'truth.json').write_bytes((ROOT / 'fixtures/proof_probe/truth.json').read_bytes())
+    manifest = tmp_path / 'cases.json'
+    manifest.write_text(json.dumps({'format': 'persistent-atp-proof-probe-cases-v1', 'cases': [
+        {'id': name, 'spec': 'truth.json', 'expect': 'operational'} for name in ('first', 'second')]}))
+    calls = []
+    def execute(command, **kwargs):
+        if command[0] == 'bash':
+            out = Path(command[2])
+            calls.append(('case', out.name))
+            (out / 'case.override.json').write_text('{}')
+            _retained_case(out, json.loads((out / 'theorem-spec-input.json').read_text()))
+            return SimpleNamespace(returncode=0)
+        assert command[:2] == ['docker', 'compose'] and command[-1] == 'down'
+        calls.append(('cleanup', kwargs['env']['COMPOSE_PROJECT_NAME']))
+        kwargs['stdout'].write('retained teardown diagnostics\n')
+        if cleanup_failure == 'os-error': raise OSError('Docker unavailable during cleanup')
+        if cleanup_failure == 'timeout': raise subprocess.TimeoutExpired(command, kwargs['timeout'])
+        return SimpleNamespace(returncode=24 if cleanup_failure else 0)
+    report = run_cases(ROOT, manifest, tmp_path / 'new', run=execute)
+    if cleanup_failure:
+        assert [kind for kind, _ in calls] == ['case', 'cleanup']
+        assert report['execution_status'] == 'aborted' and report['passed'] is False
+        assert report['reason'] == 'CONTAINER_CLEANUP_FAILED'
+        assert report['not_started_cases'] == ['second']
+        assert len(report['cases']) == 1 and report['cases'][0]['passed'] is False
+        if cleanup_failure == 'exit-code': assert report['cases'][0]['cleanup_exit_code'] == 24
+        else: assert report['cases'][0]['cleanup_error'] in {'OSError', 'TimeoutExpired'}
+        assert not (tmp_path / 'new/second').exists()
+    else:
+        assert [kind for kind, _ in calls] == ['case', 'cleanup'] * 2
+        assert report['execution_status'] == 'completed' and report['passed'] is True
+    first = tmp_path / 'new/first'
+    assert (first / 'report.json').is_file() and (first / 'proof-export.json').is_file()
+    assert (first / 'cleanup.log').read_text() == 'retained teardown diagnostics\n'
+    assert json.loads((tmp_path / 'new/coverage.json').read_text()) == report
 
 
 def test_verified_candidate_and_older_parent_certificate_do_not_hide_latest_parent_failure(refinement_export):

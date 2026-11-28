@@ -150,7 +150,7 @@ def run_cases(root, manifest, output, *, timeout=600, selected=(), policy=None, 
               'passed': False, 'cases': [], 'execution_status': 'running'}
     report_path = output / 'coverage.json'
     write_report(report_path, report)
-    for case in cases:
+    for index, case in enumerate(cases):
         directory = output / case['id']
         row = {**{k: v for k, v in case.items() if k != 'spec_bytes_hex'}, 'execution_status': 'started', 'passed': False, 'evidence': str(directory)}
         report['cases'].append(row)
@@ -202,6 +202,14 @@ def run_cases(root, manifest, output, *, timeout=600, selected=(), policy=None, 
                 except (OSError, subprocess.TimeoutExpired) as error:
                     row.update(cleanup_error=type(error).__name__, passed=False)
             write_report(report_path, report)
+        if row.get('cleanup_error') or row.get('cleanup_exit_code', 0):
+            # Another project may otherwise contend with containers whose
+            # shutdown was not confirmed. Keep all evidence and name the cases
+            # that were never dispatched, rather than diagnosing them as proofs.
+            report.update(execution_status='aborted', reason='CONTAINER_CLEANUP_FAILED',
+                not_started_cases=[remaining['id'] for remaining in cases[index + 1:]])
+            write_report(report_path, report)
+            return report
     report.update(execution_status='completed', passed=all(r['passed'] for r in report['cases']))
     write_report(report_path, report)
     return report
