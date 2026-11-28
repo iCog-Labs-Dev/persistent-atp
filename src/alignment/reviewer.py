@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from typing import Callable, Protocol
 
+from shared.llm_client import LLMRequestError, LLMResponseError
+from commit_gate.canon import content_hash
+
 from commit_gate.vocab import AlignmentLifecycle, AlignmentVerdict
 
 from .llm_client import HTTPLLMClient, LLMClientProtocol
@@ -112,11 +115,16 @@ class LLMAlignmentReviewer:
             namespace=request.namespace,
         )
 
+        response_receipt = None
+        data = None
+        received = False
         try:
             data = self.llm_client.generate_json(
                 system_prompt=ALIGNMENT_REVIEWER_SYSTEM_PROMPT,
                 user_prompt=user_prompt,
             )
+            received = True
+            response_receipt = {'response_hash': content_hash(data)}
             if self.strict:
                 if not isinstance(data, dict):
                     raise ValueError('review must be a JSON object')
@@ -131,7 +139,18 @@ class LLMAlignmentReviewer:
                         raise ValueError('review assumptions must be explicit arrays of strings')
         except Exception as exc:
             # If the LLM call fails, return ambiguous outcome needing human review
-            failure = 'LLM review failed or returned incomplete criteria.' if self.strict else f'LLM review failed: {exc}'
+            if isinstance(exc, (LLMRequestError, LLMResponseError)):
+                category, delivery, retryable = exc.category, exc.delivery, exc.retryable
+                receipt = {**(getattr(self.llm_client, 'last_receipt', None) or {}), **exc.receipt}
+            elif isinstance(exc, ValueError) and received:
+                category, delivery, retryable = 'incomplete-criteria', 'received', True
+                receipt = response_receipt or {}
+            else:
+                category, delivery, retryable = 'transport-uncertain', 'uncertain', False
+                receipt = {}
+            diagnostic = {'category': category, 'delivery': delivery, 'retryable': retryable,
+                'receipt': receipt}
+            failure = 'LLM alignment review requires recovery: ' + category + '.'
             return AlignmentReviewResult(
                 verdict=AlignmentVerdict.AMBIGUOUS,
                 lifecycle=AlignmentLifecycle.REVIEW_NEEDED,
@@ -141,6 +160,7 @@ class LLMAlignmentReviewer:
                 ),
                 reviewer=self.reviewer_id,
                 reasoning=failure,
+                diagnostic=diagnostic,
             )
 
         raw_verdict = str(data.get("verdict", "ambiguous")).lower()
@@ -197,5 +217,10 @@ class LLMAlignmentReviewer:
             criteria=criteria,
             reviewer=self.reviewer_id,
             reasoning=str(data.get("reasoning", "")),
+            diagnostic={'category': 'received' if (verdict == AlignmentVerdict.ALIGNED
+                and lifecycle == AlignmentLifecycle.REVIEWED and raw_relation == 'exact'
+                and criteria.selected_definitions_match and criteria.implication_to_target_explicit)
+                else 'semantic-review', 'delivery': 'received', 'retryable': False,
+                'receipt': response_receipt or {}},
         )
 

@@ -94,6 +94,7 @@ class AlignmentReviewResult:
     criteria: AlignmentCriteria
     reviewer: str
     reasoning: str = ""
+    diagnostic: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True, slots=True)

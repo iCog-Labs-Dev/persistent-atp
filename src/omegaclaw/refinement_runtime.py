@@ -176,7 +176,7 @@ class ParentRefinementWorkflow:
         with service.lock:
             service.catch_up(proof)
             state = service.jobs.refinement_state(operation)
-            if state and (state['request'] != request or state['config_hash'] != service.intake.config.checkpoint_hash()
+            if state and (state['request'] != request or not service.intake.config.matches_checkpoint(state['config_hash'])
                     or state['formal_config_hash'] != content_hash(service.formal.config.checkpoint_values())
                     or state['provider_url'] != service.formal.config.url
                     or deadline is not None and state['deadline'] != deadline):

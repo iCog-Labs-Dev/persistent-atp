@@ -139,3 +139,94 @@ def test_naming_cannot_repair_refusals_or_bypass_validation(tmp_path, monkeypatc
         assert not service.store.active_leases(proof)
     finally:
         service.close()
+
+
+def test_original_draft_without_a_saved_response_is_not_repeated_after_restart(tmp_path, monkeypatch):
+    from alignment.formalizer import LLMFormalizerBackend
+    from omegaclaw.bounded_ledger import BoundedBlocked
+    service, proof, operation, _, _ = receiver(tmp_path, monkeypatch, [])
+    def crash(*args, **kwargs): raise SystemExit('crash after dispatch')
+    monkeypatch.setattr(LLMFormalizerBackend, 'formalize', crash)
+    with pytest.raises(SystemExit): service.intake.run(operation, proof)
+    state = service.jobs.intake_state(operation)
+    assert state['draft_started'] is True and 'candidate' not in state
+    deadline = state['draft_deadline']
+    service.close()
+    resumed, proof, same, llm, _ = receiver(tmp_path, monkeypatch, [{'lean_type': 'True'}, REVIEW], create=False)
+    try:
+        assert same == operation
+        with pytest.raises(BoundedBlocked, match='uncertain'): resumed.intake.run(operation, proof)
+        assert not llm.history
+        assert resumed.jobs.intake_state(operation)['draft_deadline'] == deadline
+    finally: resumed.close()
+
+
+def test_successful_draft_retains_a_bound_response_receipt(tmp_path, monkeypatch):
+    from commit_gate.canon import content_hash
+    candidate = {'lean_type': 'True'}
+    service, proof, operation, _, _ = receiver(tmp_path, monkeypatch, [candidate, REVIEW])
+    try:
+        assert service.intake.run(operation, proof)['ready'] is True
+        state = service.jobs.intake_state(operation)
+        assert state['draft_response_receipt'] == {'request_identity': state['draft_request_identity'],
+            'response_hash': content_hash(candidate), 'delivery': 'received'}
+    finally: service.close()
+
+
+def test_draft_transport_failure_retains_safe_typed_diagnostics(tmp_path, monkeypatch):
+    from alignment.formalizer import LLMFormalizerBackend
+    from shared.llm_client import LLMRequestError
+    service, proof, operation, _, _ = receiver(tmp_path, monkeypatch, [])
+    def unavailable(*args, **kwargs): raise LLMRequestError('transport-uncertain')
+    monkeypatch.setattr(LLMFormalizerBackend, 'formalize', unavailable)
+    try:
+        with pytest.raises(LLMRequestError): service.intake.run(operation, proof)
+        state = service.jobs.intake_state(operation)
+        assert state['draft_diagnostic']['delivery'] == 'uncertain'
+        assert state['draft_diagnostic']['retryable'] is False
+        assert 'candidate' not in state
+    finally: service.close()
+
+
+@pytest.mark.parametrize('review,ready', [(REVIEW, True), ({'verdict': 'aligned'}, False)])
+def test_legacy_checkpoint_resumes_saved_draft_with_original_single_review_limit(tmp_path, monkeypatch, review, ready):
+    from commit_gate.canon import content_hash
+    service, proof, operation, llm, _ = receiver(tmp_path, monkeypatch, [{'lean_type': 'True'}, review, REVIEW])
+    save = service.intake._save
+    def crash_after_draft(op, state):
+        save(op, state)
+        if 'candidate' in state: raise SystemExit('old receiver stopped with a saved response')
+    monkeypatch.setattr(service.intake, '_save', crash_after_draft)
+    with pytest.raises(SystemExit): service.intake.run(operation, proof)
+    state = service.jobs.intake_state(operation)
+    old = {k: v for k, v in service.intake.config.__dict__.items() if k not in {'lemma_reuse', 'review_attempts'}}
+    state['config_hash'] = content_hash(old)
+    for key in ('draft_started', 'draft_deadline', 'draft_request_identity', 'draft_response_receipt'): state.pop(key, None)
+    service.jobs.save_intake(operation, state)
+    monkeypatch.setattr(service.intake, '_save', save)
+    try:
+        result = service.intake.run(operation, proof)
+        saved = service.jobs.intake_state(operation)
+        assert result['ready'] is ready
+        assert saved['config_hash'] == content_hash(old)
+        assert saved['candidate'] == {'lean_type': 'True'}
+        assert saved['review_attempt_limit'] == 1
+        assert len(llm.history) == 2  # One already-saved draft, one original review.
+        assert saved['config_migration']['review_attempt_limit'] == 1
+    finally: service.close()
+
+
+def test_legacy_configuration_does_not_authorize_repeating_an_unknown_draft(tmp_path, monkeypatch):
+    from alignment.formalizer import LLMFormalizerBackend
+    from omegaclaw.bounded_ledger import BoundedBlocked
+    service, proof, operation, llm, _ = receiver(tmp_path, monkeypatch, [])
+    monkeypatch.setattr(LLMFormalizerBackend, 'formalize', lambda *a: (_ for _ in ()).throw(SystemExit()))
+    with pytest.raises(SystemExit): service.intake.run(operation, proof)
+    state = service.jobs.intake_state(operation)
+    state['config_hash'] = service.intake.config.checkpoint_hash(legacy=True)
+    state.pop('draft_started', None)
+    service.jobs.save_intake(operation, state)
+    try:
+        with pytest.raises(BoundedBlocked, match='uncertain'): service.intake.run(operation, proof)
+        assert not llm.history
+    finally: service.close()

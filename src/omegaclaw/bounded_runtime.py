@@ -230,9 +230,16 @@ class BoundedRefinementWorkflow:
                 if state.get('audit_environment') and (audit_profile is None
                         or environment_binding(audit_profile)!=state['audit_environment']):
                     raise BoundedBlocked('bounded audit environment changed')
-                if (state['request']!=request or state['config_hash']!=content_hash([
-                        service.intake.config.__dict__,service.formal.config.checkpoint_values()])):
+                config = service.intake.config
+                formal_values = service.formal.config.checkpoint_values()
+                if (state['request'] != request or state['config_hash'] not in {
+                        config.bounded_checkpoint_hash(formal_values), config.bounded_checkpoint_hash(formal_values, legacy=True)}):
                     raise BoundedBlocked('bounded workflow request or configuration changed')
+                if state['config_hash'] == config.bounded_checkpoint_hash(formal_values, legacy=True) and 'config_migration' not in state:
+                    migration = {'format': 'persistent-atp-intake-policy-migration-v1',
+                        'original_config_hash': state['config_hash'], 'review_attempt_limit': 1}
+                    state = self.ledger.update(task, config_migration=migration)
+                    self.ledger.audit(task, 'configuration-migrated', migration)
                 if state.get('outcome'):return state['outcome']
             else:
                 if service.formal.config.mode!='real' or service.intake.config.lemma_reuse=='disabled':

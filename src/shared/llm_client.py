@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import hashlib
+import socket
 import os
 import re
 import time
@@ -15,6 +17,8 @@ from dotenv import load_dotenv
 load_dotenv()
 
 __all__ = [
+    "LLMRequestError",
+    "LLMResponseError",
     "CallableLLMClient",
     "GeminiLLMClient",
     "HTTPLLMClient",
@@ -22,6 +26,29 @@ __all__ = [
     "MockLLMClient",
     "extract_json_from_text",
 ]
+
+
+class LLMResponseError(ValueError):
+    """A received response that could not be parsed; safe to retry if budgeted."""
+    category = 'invalid-json'
+    delivery = 'received'
+    retryable = True
+
+    def __init__(self, text):
+        super().__init__('Could not parse valid JSON from LLM response')
+        raw = text.encode('utf-8')
+        self.receipt = {'response_hash': 'sha256:' + hashlib.sha256(raw).hexdigest(),
+                        'response_bytes': len(raw)}
+
+
+class LLMRequestError(RuntimeError):
+    """Bounded, credential-free delivery evidence; never includes response text."""
+    def __init__(self, category, *, delivery='uncertain', retryable=False, status_code=None):
+        super().__init__('LLM request failed: ' + category)
+        self.category, self.delivery, self.retryable = category, delivery, retryable
+        self.status_code = status_code
+        self.receipt = {'category': category, 'delivery': delivery, 'retryable': retryable,
+                        'http_status': status_code}
 
 
 def extract_json_from_text(text: str) -> dict[str, Any]:
@@ -57,7 +84,7 @@ def extract_json_from_text(text: str) -> dict[str, Any]:
         except json.JSONDecodeError:
             pass
 
-    raise ValueError(f"Could not parse valid JSON from LLM response:\n{text}")
+    raise LLMResponseError(text)
 
 
 class LLMClientProtocol(Protocol):
@@ -96,6 +123,7 @@ class HTTPLLMClient:
         self.model = model or os.getenv("LLM_MODEL", "deepseek-chat")
         self.timeout_seconds = timeout_seconds
         self.temperature = temperature
+        self.last_receipt = None
 
     def generate(self, system_prompt: str, user_prompt: str) -> str:
         """Call chat completions endpoint."""
@@ -123,17 +151,39 @@ class HTTPLLMClient:
 
         try:
             with urllib.request.urlopen(req, timeout=self.timeout_seconds) as response:
-                res_body = response.read().decode("utf-8")
-                res_json = json.loads(res_body)
+                raw = response.read(1048577)
+                self.last_receipt = {'response_hash': 'sha256:' + hashlib.sha256(raw).hexdigest(),
+                    'response_bytes': len(raw), 'delivery': 'received'}
+                if len(raw) > 1048576:
+                    raise LLMRequestError('response-too-large', delivery='received')
+                res_json = json.loads(raw.decode('utf-8'))
                 content = res_json["choices"][0]["message"]["content"]
-                return str(content)
+                if not isinstance(content, str):
+                    raise ValueError('missing textual model content')
+                return content
         except urllib.error.HTTPError as exc:
-            err_msg = exc.read().decode("utf-8") if exc.fp else str(exc)
-            raise RuntimeError(
-                f"LLM API request failed with HTTP {exc.code}: {err_msg}"
-            ) from exc
-        except Exception as exc:
-            raise RuntimeError(f"LLM API request failed: {exc}") from exc
+            # A 429 is an explicit refusal. Gateway errors may hide upstream
+            # execution, so their delivery remains uncertain.
+            rejected = exc.code == 429 or 400 <= exc.code < 500
+            error = LLMRequestError('http-rejected' if rejected else 'transport-uncertain',
+                delivery='rejected' if rejected else 'uncertain', retryable=exc.code == 429,
+                status_code=exc.code)
+            self.last_receipt = error.receipt
+            raise error from None
+        except (json.JSONDecodeError, UnicodeDecodeError, KeyError, IndexError, TypeError, ValueError):
+            raise LLMRequestError('malformed-response', delivery='received', retryable=True) from None
+        except urllib.error.URLError as exc:
+            not_sent = isinstance(exc.reason, (ConnectionRefusedError, socket.gaierror))
+            error = LLMRequestError('transport-not-sent' if not_sent else 'transport-uncertain',
+                delivery='not-sent' if not_sent else 'uncertain', retryable=not_sent)
+            self.last_receipt = error.receipt
+            raise error from None
+        except LLMRequestError:
+            raise
+        except Exception:
+            error = LLMRequestError('transport-uncertain')
+            self.last_receipt = error.receipt
+            raise error from None
 
     def generate_json(
         self, system_prompt: str, user_prompt: str

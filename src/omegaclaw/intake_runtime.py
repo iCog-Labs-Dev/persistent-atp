@@ -8,6 +8,7 @@ import json
 import math
 import os
 import re
+import time
 
 from alignment.formalizer import FormalizerWorker, LLMFormalizerBackend
 from alignment.llm_client import HTTPLLMClient
@@ -31,8 +32,11 @@ class IntakeConfig:
     text_tokens: int = 8192
     timeout: float = 60
     lemma_reuse: str = 'disabled'
+    review_attempts: int = 2
 
     def __post_init__(self):
+        if type(self.review_attempts) is not int or not 1 <= self.review_attempts <= 3:
+            raise ValueError('alignment review attempts must be within 1..3')
         if self.provider not in {'DeepSeek', 'ASIOne'}:
             raise ValueError('intake provider must be DeepSeek or ASIOne')
         if not isinstance(self.toolchain, str) or not self.toolchain.strip():
@@ -58,7 +62,8 @@ class IntakeConfig:
             tuple(os.environ.get('PERSISTENT_ATP_INTAKE_IMPORTS', 'Init').split(',')),
             int(os.environ.get('PERSISTENT_ATP_INTAKE_TEXT_TOKENS', '8192')),
             float(os.environ.get('PERSISTENT_ATP_INTAKE_TIMEOUT', '60')),
-            os.environ.get('PERSISTENT_ATP_INTAKE_LEMMA_REUSE', 'disabled'))
+            os.environ.get('PERSISTENT_ATP_INTAKE_LEMMA_REUSE', 'disabled'),
+            int(os.environ.get('PERSISTENT_ATP_INTAKE_REVIEW_ATTEMPTS', '2')))
 
     def llm(self):
         if self.provider == 'DeepSeek':
@@ -72,11 +77,22 @@ class IntakeConfig:
         return HTTPLLMClient(endpoint_url=base.rstrip('/') + '/chat/completions', api_key=key,
             model=model, timeout_seconds=self.timeout)
 
-    def checkpoint_hash(self):
+    def checkpoint_hash(self, *, legacy=False):
         values = dict(self.__dict__)
+        if legacy:
+            values.pop('review_attempts')
         if self.lemma_reuse == 'disabled':
             values.pop('lemma_reuse')  # Preserve pre-reuse checkpoint identities.
         return content_hash(values)
+
+    def matches_checkpoint(self, digest):
+        return digest in {self.checkpoint_hash(), self.checkpoint_hash(legacy=True)}
+
+    def bounded_checkpoint_hash(self, formal_values, *, legacy=False):
+        values = dict(self.__dict__)
+        if legacy:
+            values.pop('review_attempts')
+        return content_hash([values, formal_values])
 
 
 class _SavedCandidate:
@@ -280,6 +296,90 @@ class IntakeWorkflow:
             self._save(operation, state)
         return candidate
 
+    def _review_attempt_limit(self, operation, state):
+        # Old tasks admitted exactly one review. Adding a default setting must
+        # neither strand those tasks nor grant them additional model calls.
+        if state.get('config_hash') == self.config.checkpoint_hash(legacy=True):
+            return 1
+        refinement = self.service.jobs.refinement_state(operation)
+        if refinement.get('config_hash') == self.config.checkpoint_hash(legacy=True):
+            return 1
+        from .bounded_ledger import BoundedLedger
+        ledger = BoundedLedger(self.service.jobs)
+        owner = ledger.child_owner(operation)
+        if owner:
+            original = ledger.state(owner)
+            formal = self.service.formal.config.checkpoint_values()
+            if original.get('config_hash') == self.config.bounded_checkpoint_hash(formal, legacy=True):
+                return 1
+        return self.config.review_attempts
+
+    def _review(self, operation, state, request, *, cancelled=lambda: False):
+        """Persist each attempt before dispatch and each received result before retry.
+
+        The deadline and attempt cap are fixed for this original review. A
+        started attempt without a saved result is never silently repeated.
+        """
+        from .bounded_ledger import BoundedLedger, BoundedBlocked
+        identity = content_hash({'spec': state['spec'], 'source_hash': state['source_hash'],
+            'statement_hash': request.statement_hash, 'formal_statement': request.formal_statement,
+            'informal_statement': request.informal_statement, 'imports': list(request.imports),
+            'declaration_id': state['declaration_id'], 'claim_id': state['claim_id'],
+            'environment_hash': state['environment_hash']})
+        if 'review_identity' in state and state['review_identity'] != identity:
+            raise ValueError('alignment recovery changed the original specification or source')
+        attempts = state.setdefault('review_attempt_receipts', [])
+        if not attempts and state.get('bounded_review_started'):
+            raise BoundedBlocked('alignment response delivery is uncertain; retain the original bounded step')
+        if 'review_identity' not in state:
+            deadline = time.time() + self.config.timeout
+            owner = BoundedLedger(self.service.jobs).child_owner(operation)
+            if owner:
+                deadline = min(deadline, BoundedLedger(self.service.jobs).state(owner)['request']['deadline'])
+            state.update(review_identity=identity, review_deadline=deadline,
+                review_attempt_limit=self._review_attempt_limit(operation, state))
+            self._save(operation, state)
+        if state['review_attempt_limit'] != self._review_attempt_limit(operation, state):
+            raise ValueError('alignment recovery changed the original attempt allowance')
+        while True:
+            if attempts:
+                previous = attempts[-1]
+                if previous['identity'] != identity or previous['attempt'] != len(attempts):
+                    raise ValueError('alignment attempt receipt binding changed')
+                if previous['status'] != 'received':
+                    raise BoundedBlocked('alignment response delivery is uncertain; retain the original attempt')
+                saved = previous['review']
+                if previous.get('receipt_hash') != content_hash({'identity': identity,
+                        'attempt': previous['attempt'], 'review': saved}):
+                    raise ValueError('alignment response receipt changed')
+                diagnostic = saved.get('diagnostic') or {}
+                if diagnostic.get('delivery') == 'uncertain':
+                    raise BoundedBlocked('alignment response delivery is uncertain; retain the original attempt')
+                if (not diagnostic.get('retryable') or diagnostic.get('delivery') not in {'received', 'rejected', 'not-sent'}
+                        or len(attempts) >= state['review_attempt_limit']
+                        or time.time() >= state['review_deadline'] or cancelled()):
+                    state['review'] = saved
+                    self._save(operation, state)
+                    return
+            if cancelled():
+                raise BoundedBlocked('alignment recovery cancelled before the next model call')
+            remaining = state['review_deadline'] - time.time()
+            if remaining <= 0:
+                raise BoundedBlocked('original alignment deadline elapsed')
+            client = self.config.llm()
+            if hasattr(client, 'timeout_seconds'):
+                client.timeout_seconds = min(client.timeout_seconds, remaining)
+            attempt = {'attempt': len(attempts) + 1, 'identity': identity, 'status': 'started'}
+            attempts.append(attempt)
+            state['bounded_review_started'] = True
+            self._save(operation, state)
+            review = LLMAlignmentReviewer(client, reviewer_id=state['review_lease']['actor'], strict=True).review(request)
+            attempt.update(status='received', review={'verdict': review.verdict.value, 'lifecycle': review.lifecycle.value,
+                'criteria': review.criteria.to_dict(), 'reviewer': review.reviewer, 'reasoning': review.reasoning,
+                'diagnostic': review.diagnostic})
+            attempt['receipt_hash'] = content_hash({'identity': identity, 'attempt': attempt['attempt'], 'review': attempt['review']})
+            self._save(operation, state)
+
     def run(self, operation, proof, *, claim_id=None, cancelled=lambda: False, on_progress=None, refinement=False):
         service = self.service
         target_claim_id = claim_id or proof + '/c-1'
@@ -296,8 +396,16 @@ class IntakeWorkflow:
                 raise ValueError('saved intake audit environment changed')
         if state and (state.get('contract_manifest') != MANIFEST_HASH or state['proof_id'] != proof
                 or state.get('claim_id') != target_claim_id
-                or state['config_hash'] != self.config.checkpoint_hash()):
+                or not self.config.matches_checkpoint(state['config_hash'])):
             raise ValueError('intake configuration or contract changed; reconcile the admitted operation')
+        if state and state['config_hash'] == self.config.checkpoint_hash(legacy=True) and 'config_migration' not in state:
+            state['config_migration'] = {'format': 'persistent-atp-intake-policy-migration-v1',
+                'original_config_hash': state['config_hash'], 'review_attempt_limit': 1}
+            # Without an old durable dispatch/response marker, delivery is
+            # unknown. Migration never authorizes repeating that model call.
+            if 'candidate' not in state and 'clarification' not in state:
+                state['draft_started'] = True
+            self._save(operation, state)
         if not state:
             # Capability I/O happens before leasing, outside the shared lock.
             selected = service.formal.deployment(service.formal.client())
@@ -382,15 +490,41 @@ class IntakeWorkflow:
                     if state.get('verified_lemma') else ()))
             if 'candidate' not in state:
                 from .bounded_ledger import BoundedLedger,BoundedBlocked
-                if BoundedLedger(service.jobs).child_owner(operation):
-                    if state.get('bounded_draft_started'):
-                        raise BoundedBlocked('formalization response delivery is uncertain; retain the original bounded step')
-                    state['bounded_draft_started']=True;self._save(operation,state)
+                if state.get('draft_started') or state.get('bounded_draft_started'):
+                    raise BoundedBlocked('formalization response delivery is uncertain; retain the original attempt')
+                owner = BoundedLedger(service.jobs).child_owner(operation)
+                deadline = time.time() + self.config.timeout
+                if owner:
+                    deadline = min(deadline, BoundedLedger(service.jobs).state(owner)['request']['deadline'])
+                    state['bounded_draft_started'] = True
+                state.update(draft_started=True, draft_deadline=deadline,
+                    draft_request_identity=content_hash({'spec': state['spec'], 'packet': compilation.context_text,
+                        'claim_id': state['claim_id'], 'declaration_id': state['declaration_id'],
+                        'environment_hash': state['environment_hash']}))
+                self._save(operation, state)
+                if deadline <= time.time():
+                    raise BoundedBlocked('original formalization deadline elapsed')
                 try:
-                    candidate = LLMFormalizerBackend(self.config.llm()).formalize(compilation)
-                except ValueError as exc:
+                    client = self.config.llm()
+                    if hasattr(client, 'timeout_seconds'):
+                        client.timeout_seconds = min(client.timeout_seconds, deadline - time.time())
+                    candidate = LLMFormalizerBackend(client).formalize(compilation)
+                except Exception as exc:
+                    from shared.llm_client import LLMRequestError, LLMResponseError
+                    if isinstance(exc, (LLMRequestError, LLMResponseError)):
+                        state['draft_diagnostic'] = {'category': exc.category, 'delivery': exc.delivery,
+                            'retryable': exc.retryable, 'receipt': exc.receipt}
+                        self._save(operation, state)
+                        if exc.delivery == 'uncertain':
+                            raise
+                    elif not isinstance(exc, ValueError):
+                        state['draft_diagnostic'] = {'category': 'transport-uncertain', 'delivery': 'uncertain', 'retryable': False}
+                        self._save(operation, state)
+                        raise
                     return self._clarification(operation, state, exc)
                 state['candidate'] = dict(candidate)
+                state['draft_response_receipt'] = {'request_identity': state['draft_request_identity'],
+                    'response_hash': content_hash(state['candidate']), 'delivery': 'received'}
                 self._save(operation, state)
             try:
                 candidate = self._candidate_for_source(operation, state)
@@ -452,15 +586,7 @@ class IntakeWorkflow:
                 source_bytes.decode() + '\nThe unresolved body is only a search placeholder. Review the proposition, not proof completion.',
                 imports=self.config.imports, statement_hash=state['claim']['fields']['literal_target_hash'], source_hash=source)
             if 'review' not in state:
-                from .bounded_ledger import BoundedLedger,BoundedBlocked
-                if BoundedLedger(service.jobs).child_owner(operation):
-                    if state.get('bounded_review_started'):
-                        raise BoundedBlocked('alignment response delivery is uncertain; retain the original bounded step')
-                    state['bounded_review_started']=True;self._save(operation,state)
-                review = LLMAlignmentReviewer(self.config.llm(), reviewer_id=state['review_lease']['actor'], strict=True).review(request)
-                state['review'] = {'verdict': review.verdict.value, 'lifecycle': review.lifecycle.value,
-                    'criteria': review.criteria.to_dict(), 'reviewer': review.reviewer, 'reasoning': review.reasoning}
-                self._save(operation, state)
+                self._review(operation, state, request, cancelled=cancelled)
             raw = state['review']
             criteria = AlignmentCriteria(**raw['criteria'])
             accepted = (raw['verdict'] == 'aligned' and raw['lifecycle'] == 'reviewed' and criteria.relation == 'exact'
@@ -474,7 +600,10 @@ class IntakeWorkflow:
                 self._validate_inputs(state)
                 lease = state['review_lease']
                 report = service.artifacts.put(canonical_json({'review': raw, 'spec_hash': content_hash(state['spec']),
-                    'source_hash': source, 'environment_hash': state['environment_hash'], 'packet_artifact': state['packet_artifact']}))
+                    'source_hash': source, 'environment_hash': state['environment_hash'], 'packet_artifact': state['packet_artifact'],
+                    **({'attempts': state['review_attempt_receipts'], 'review_identity': state['review_identity'],
+                        'deadline': state['review_deadline'], 'attempt_limit': state['review_attempt_limit']}
+                        if state.get('review_attempt_receipts') else {})}))
                 alignment = service.view.node(state['alignment_id'])
                 if alignment is None:
                     proposal = build_alignment_proposal(proof_id=proof, alignment_id=state['alignment_id'], request=request,
