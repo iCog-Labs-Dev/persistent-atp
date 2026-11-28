@@ -8,6 +8,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tarfile
+import time
 import urllib.request
 
 from omegaclaw.deployment_manifest import load_manifest
@@ -59,6 +60,7 @@ def main():
         (destination / 'libmork_ffi.so').write_bytes(
             Path('/opt/atp/native/mork-build/target/release/libmork_ffi.so').read_bytes())
     elif args.component == 'lean':
+        build_started = time.monotonic()
         archive = Path('/tmp/elan.tar.gz')
         download(manifest['bootstrap']['elan'], archive)
         with tarfile.open(archive) as package:
@@ -78,6 +80,14 @@ def main():
         for name in ('mathlib', 'pantograph'):
             run('lake', 'env', 'printenv', 'LEAN_PATH', cwd=native / name)
             run('git', 'status', '--porcelain', '--untracked-files=no', cwd=native / name)
+        evidence = native / 'evidence'
+        evidence.mkdir(exist_ok=True)
+        (evidence / 'lean-build.json').write_text(json.dumps({
+            'format': 'persistent-atp-native-build-v1', 'toolchain': manifest['native']['lean_toolchain'],
+            'mathlib': {'revision': manifest['sources']['mathlib']['revision'],
+                'mode': 'source-build' if cached.returncode else 'pinned-binary-cache'},
+            'pantograph': {'revision': manifest['sources']['pantograph']['revision'], 'mode': 'source-build'},
+            'elapsed_seconds': round(time.monotonic() - build_started, 3)}, sort_keys=True))
     else:
         provider = Path(manifest['paths']['provider'])
         checkout(manifest['provider']['source'], provider)

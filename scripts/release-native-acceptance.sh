@@ -22,6 +22,8 @@ docker run --rm --network none --read-only --entrypoint cat persistent-atp/recei
   verify-image-sources --output "$evidence/image-sources.json"
 "${compose[@]}" up -d --wait provider
 "${compose[@]}" run --rm binding-init
+"${compose[@]}" exec -T provider cat /opt/atp/native/evidence/lean-build.json > "$evidence/lean-build.json"
+docker stats --no-stream --format '{{json .}}' > "$evidence/container-stats.jsonl"
 mkdir -p "$evidence/native"
 "${compose[@]}" run --rm --no-deps --user 0:0 -v "$evidence/native:/evidence" provider native-test
 bash scripts/test-container-mathlib-reuse.sh "$evidence/controlled-reuse"

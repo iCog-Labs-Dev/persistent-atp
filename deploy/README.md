@@ -43,8 +43,7 @@ bash scripts/build-containers.sh
 This downloads and builds substantial native/model dependencies. Application
 images retain Git, elan/lake and native Git metadata because runtime environment
 validation uses them. Receiver and provider use separate Python environments.
-Each application image records its actual source file hashes at
-`/opt/atp/runtime-source.json`.
+Each application image and the native-assets image records the same build and release input scope at `/opt/atp/runtime-source.json`, including scripts, workflows and formal fixtures. The Docker context includes that scope. Release acceptance inspects all six image IDs, extracts each image inventory and compares every file hash with the checkout before running native tests. A missing inventory or stale image fails qualification; a matching tag alone is insufficient.
 
 Set `PERSISTENT_ATP_DB_PASSWORD` in your environment or private root `.env`.
 The database receives it through libpq environment settings, so URI escaping is
@@ -135,7 +134,7 @@ controlled Mathlib tests against the provisioned native assets and binding. It
 uses controlled candidates/tactics and actual Lean verification, rather than
 claiming live invention. `scripts/test-container-replay-delivery.sh` injects a
 lost verified replay reply in its own `atp-acceptance-replay-*` project and
-requires the receiver to retain uncertainty without another replay.
+requires the original operation to recover its receipt and settle after receiver/provider recreation, with exactly one native replay. Temporary receipt lookup failures remain running and resume automatically within the original deadline and lease; expired authority or unknown execution stays unresolved. A provider refusal before native dispatch may retry only the same bound replay identity and allowance.
 
 After collection, `docker compose -f compose.full.yaml down` stops that selected
 project while retaining its volumes. Use the same Compose override files when
@@ -153,3 +152,46 @@ build and a cached reproduction are different evidence.
 Native frontier restoration and ThreadKeeper dispatch are outside this runtime's
 current contracts. The unpublished advanced MORK fork is excluded. No image
 publication or remote push is performed by these scripts.
+
+## Remaining-task acceptance and release evidence
+
+Release scripts run from the installed checkout; `PERSISTENT_ATP_PYTHON` can select its Python interpreter. The workflow uses the locked uv environment.
+
+The manually dispatched `release-acceptance` workflow uses a provisioned
+`persistent-atp-native` runner. It requires native/reuse execution counts and
+runs a separate PostgreSQL job. Select `include_live` to require live refinement
+and deployed crash recovery. Each live case collects logs and stops its Compose project before the next case starts, releasing the default receiver port. A stop failure prevents subsequent cases. A run without live checks records `not-requested`
+and does not qualify a release. Configure the acceptance database password,
+private source access and model credentials on that runner; the scripts retain
+failure logs and source identities under `.runs/release`.
+
+From an installed checkout, run the benchmark cases with:
+
+```bash
+python -m omegaclaw.coverage_probe --output .runs/coverage-NEW
+```
+
+Every case gets its own deployment identity, report and logs. Acceptance refreshes the full receiver operation snapshots after the terminal coordinator reply. It binds the compact `cycle` summary to the original public operation reference, complete bounded outcome and committed export, including initial-search details omitted from the reply. `operational`
+expectations permit an unverified mathematical outcome; `verified-refinement`
+requires candidate and parent replay, research lineage and actual-use evidence.
+Each case mounts an immutable copy of the exact input specification and validates the exported parent against it. Missing, malformed or mismatched evidence fails the case. Stage diagnoses select the latest parent declaration first, then its latest search if present, with candidate claims and earlier attempts retained separately. The runner never converts installation failures into mathematical failures.
+
+On each supported machine, use a clean checkout of the same commit:
+
+```bash
+python -m omegaclaw.release_qualification reproduce --output .runs/reproduction-NEW
+python -m omegaclaw.release_qualification collect-ci --repository OWNER/REPO --run-id CORE_RUN --output .runs/core-ci.json
+python -m omegaclaw.release_qualification collect-ci --repository OWNER/REPO --run-id RELEASE_RUN --output .runs/release-ci.json
+python -m omegaclaw.release_qualification assess --baseline BASELINE.json --reproduction OTHER_MACHINE.json --core-ci .runs/core-ci.json --release-ci .runs/release-ci.json --output .runs/qualification.json
+```
+
+Collection uses authenticated, read-only GitHub API requests through `gh`.
+Assessment requires passing remote jobs for the same commit, retained live-pass
+and source evidence, matching input hashes and inventories extracted from immutable built image IDs on each host, measured installation costs and
+separate host fingerprints. Installation reports distinguish launcher resource
+measurements from container memory snapshots. Native build evidence records
+whether Mathlib used its pinned binary cache or fell back to a source build.
+Docker cache reuse is permitted and recorded; these commands do not claim a
+cold build. No image publication is performed by these checks.
+
+Existing intake, bounded and parent-refinement checkpoints using the previous configuration hash can resume only when every original setting still matches. They retain the original one-review limit, deadline and saved identities; an uncertain old model call is not repeated automatically. New operations use the configured review limit.

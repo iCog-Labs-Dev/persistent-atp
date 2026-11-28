@@ -16,6 +16,7 @@ from .specification import validate_spec
 
 
 def write_report(path, value):
+    path.parent.mkdir(parents=True, exist_ok=True)
     pending = path.with_suffix('.pending')
     pending.write_text(json.dumps(value, indent=2, sort_keys=True) + '\n')
     pending.replace(path)

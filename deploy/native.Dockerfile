@@ -53,5 +53,6 @@ COPY --from=mork /opt/atp/native/mork-build/build-report.json /opt/atp/native/ev
 COPY --from=mork /opt/atp/native/mork-build/native-coverage.json /opt/atp/native/evidence/mork-coverage.json
 COPY --from=lean-dependencies /opt/atp/native/mathlib /opt/atp/native/mathlib
 COPY --from=lean-dependencies /opt/atp/native/pantograph /opt/atp/native/pantograph
+COPY --from=lean-dependencies /opt/atp/native/evidence/lean-build.json /opt/atp/native/evidence/lean-build.json
 COPY --from=lean-dependencies /opt/atp/toolchain /opt/atp/toolchain
 COPY --from=provider-packages /opt/atp/provider /opt/atp/provider
