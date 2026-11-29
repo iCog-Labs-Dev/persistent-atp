@@ -4,7 +4,7 @@ import json
 from commit_gate.canon import content_hash
 from .candidate_fallback import transition,phase_counts
 from .lemma_reuse import _artifact, _node
-from .usage_audit import validate_receipt,MAX_MS
+from .usage_audit import MAX_MS
 
 
 def validate_v2_report(service,report):
@@ -209,15 +209,49 @@ def validate_v2_report(service,report):
                 else:raise ValueError('settled candidate fallback was stopped without a limiting reason')
             if report['reason']!=expected:raise ValueError('terminal fallback limiting reason differs')
     if 'refine' in by_name and prior!='refine':raise ValueError('parent dispatch preceded verified child decision')
-    audit=report.get('use_audit_account') or {}
-    if audit.get('invocation_cap')!=1 or audit.get('milliseconds_cap')!=MAX_MS:raise ValueError('parent audit allowance changed')
-    if audit.get('status')=='completed':
-        receipt=audit.get('receipt') or {};validate_receipt(receipt,receipt.get('request') or {})
-        if (receipt['task']!=report['task_operation_id'] or audit.get('charged_ms')!=receipt['charged_ms']
-                or audit.get('invocations')!=1 or audit.get('request_hash')!=receipt['request_hash']
-                or 'refine' not in by_name or receipt['request'].get('parent_operation')!=by_name['refine']['child']):
-            raise ValueError('audit account differs from executor receipt')
-    elif audit.get('status')=='released':
-        if audit.get('invocations')!=0 or audit.get('charged_ms')!=0 or audit.get('reserved_ms')!=0:raise ValueError('released audit has incurred or outstanding cost')
-    else:raise ValueError('completed workflow retains an unsettled audit')
+    audit = _validate_audit_account(service, report, by_name.get('refine'))
     return {**accounting,'selected_ordinals':len(chain),'research_generations':generations,'use_audit':audit}
+
+
+def _validate_audit_account(service, report, parent_step):
+    from .usage_audit import validate_attached_audit
+
+    account = report.get('use_audit_account') or {}
+    counts = ('invocation_cap', 'milliseconds_cap', 'invocations', 'reserved_ms', 'charged_ms')
+    if (any(type(account.get(key)) is not int for key in counts)
+            or account['invocation_cap'] != 1 or account['milliseconds_cap'] != MAX_MS
+            or account['reserved_ms'] != 0):
+        raise ValueError('invalid settled parent audit allowance')
+
+    parent = (parent_step or {}).get('outcome') or {}
+    audit_ref = parent.get('lemma_use_audit_artifact')
+    if audit_ref != (report.get('parent_result') or {}).get('lemma_use_audit_artifact'):
+        raise ValueError('parent actual-use attachment differs from its settled phase')
+
+    proof = report['proof_id']
+    task = report['task_operation_id']
+    edge_ids = {f'{proof}/bounded-lemma-audit-{content_hash(task)[7:]}'}
+    if parent_step:
+        edge_ids.add(f"{proof}/lemma-use-{parent_step['child']}")
+    committed = {edge.dst_id for edge in service.view.edges_from(proof + '/c-1', 'HAS_ARTIFACT')
+                 if edge.edge_id in edge_ids}
+    if committed != ({audit_ref} if audit_ref else set()):
+        raise ValueError('settled parent audit differs from its committed attachment')
+
+    timing = ('elapsed_ms', 'timing_estimated', 'deadline_overrun_ms')
+    if account.get('status') == 'released':
+        if (audit_ref or 'receipt' in account or any(key in account for key in timing)
+                or account['invocations'] or account['charged_ms']):
+            raise ValueError('released parent audit account carries execution evidence or cost')
+        return account
+    if account.get('status') != 'completed' or not audit_ref:
+        raise ValueError('completed parent audit requires its executor attachment')
+    attached = json.loads(_artifact(service, audit_ref))
+    receipt = validate_attached_audit(attached, task=report['task_operation_id'])
+    if (receipt != account.get('receipt') or account['invocations'] != 1
+            or receipt['request'].get('parent_operation') != parent_step['child']
+            or receipt['request'].get('run_id') != parent.get('run_id')
+            or any(key not in account or type(account[key]) is not type(receipt[key])
+                   or account[key] != receipt[key] for key in (*timing, 'charged_ms', 'request_hash'))):
+        raise ValueError('parent audit account differs from its attached executor receipt')
+    return account

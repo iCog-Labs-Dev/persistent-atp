@@ -218,7 +218,10 @@ def assess_refinement_export(raw, final, policy, *, literal_target, operations=(
     parent_use_audit(service, proof, parent, binding_ref, audit_ref)
     if policy.get('version')==2:
         attached=json.loads(_artifact(service,audit_ref))
-        if attached.get('execution_receipt')!=report['use_audit_account'].get('receipt'):
+        account = report['use_audit_account']
+        if (account['status'] != 'completed' or account['invocations'] != 1
+                or account['receipt']['verdict'] != 'used'
+                or attached.get('execution_receipt') != account['receipt']):
             raise ValueError('actual-use receipt differs from bounded audit resource account')
     return {'mathematical_outcome': 'verified-refinement', 'formal_verified': True,
         'execution_settled': True, 'candidate': candidate, 'parent': parent,

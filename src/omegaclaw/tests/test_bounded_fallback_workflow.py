@@ -64,6 +64,13 @@ def test_a_fails_then_b_replayed_and_used_with_one_research_generation(bounded_c
             altered['candidate_chain'][0]['decisions'] = remaining
             with pytest.raises(ValueError, match='settled candidate phases'):
                 validate_v2_report(offline, altered)
+        erased = deepcopy(audit)
+        erased['use_audit_account'] = dict(status='released', invocations=0, charged_ms=0, reserved_ms=0,
+                                           invocation_cap=1, milliseconds_cap=30000, request_hash=None)
+        erased['parent_result'].pop('lemma_use_audit_artifact')
+        erased['steps'][-1]['outcome'].pop('lemma_use_audit_artifact')
+        with pytest.raises(ValueError, match='committed attachment'):
+            validate_v2_report(offline, erased)
     for mutate in [lambda x:x.update(research_generations=2),
             lambda x:x['candidate_chain'][0].update(ordinal=2),
             lambda x:x['candidate_chain'][0]['decisions'][0].update(decision='stop'),
@@ -294,3 +301,27 @@ def test_parent_audit_receipt_recovery_does_not_launch_lean_twice(bounded_case,m
     report=json.loads(service.artifacts.get(outcome['bounded_audit_artifact']))
     validate_v2_report(service,report)
     assert run(bounded_case)==outcome and len(calls)==1
+
+
+def test_offline_qualification_rejects_released_account_for_executed_audit(bounded_case, monkeypatch):
+    from omegaclaw.deployed_refinement import assess_refinement_export
+    from omegaclaw.tests.test_deployed_refinement import coordinator_report
+    from omegaclaw.usage_audit import ParentUseAudit
+
+    service, proof, _, _, _ = bounded_case
+    policy = configure(bounded_case, monkeypatch)
+    original_account = ParentUseAudit.account
+
+    def misreport(executor, task):
+        account = original_account(executor, task)
+        assert account['receipt']['verdict'] == 'used'
+        return {**account, 'status': 'released', 'invocations': 0, 'charged_ms': 0}
+
+    monkeypatch.setattr(ParentUseAudit, 'account', misreport)
+    outcome = run(bounded_case)
+    assert outcome['formal_verified']
+    raw = service.artifacts.get(service._export(proof, 'default')['export_artifact'])
+    final, operations = coordinator_report({**outcome, 'execution_settled': True})
+    target = service.view.node(proof + '/c-1').fields['claim_text']
+    with pytest.raises(ValueError, match='released parent audit account'):
+        assess_refinement_export(raw, final, policy, literal_target=target, operations=operations)
