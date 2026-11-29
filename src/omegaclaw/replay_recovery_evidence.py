@@ -26,8 +26,9 @@ def assess(fault, before, after, report, *, export, operations):
                 or json.loads(saved['receipt_json']) != receipt
                 or json.loads(snapshot['replays'][0]['attestation_json']) != receipt):
             raise ValueError('recovery receipt differs from provider durable evidence')
-    if before['runs'] != after['runs'] or before['attempts'] != after['attempts']:
-        raise ValueError('restart changed original search identity or accounting')
+    for key in ('runs', 'attempts', 'replays', 'replay_operations'):
+        if before[key] != after[key]:
+            raise ValueError('restart changed original search or replay identity or accounting')
     final, status = report['final'], report['status']
     bundle, service = exported_service(export)
     if (final.get('proof_id') != bundle['proof_id']
@@ -50,7 +51,18 @@ def assess(fault, before, after, report, *, export, operations):
     usage = outcome.get('bounded_usage') or {}
     search_cost = before['runs'][0].get('consumed_steps')
     replay_cost = receipt.get('verification_cost', {}).get('tactic_steps')
-    if type(replay_cost) is not int: replay_cost = request['budget']['max_steps']
+    if replay_cost is None:
+        replay_cost = request['budget']['max_steps']
+    if type(replay_cost) is not int or replay_cost < 0:
+        raise ValueError('invalid original replay cost')
+    wall_cost = receipt.get('verification_cost', {}).get('wall_clock_ms')
+    wall_limit = request['budget'].get('wall_clock_ms')
+    if (wall_cost is not None and (type(wall_cost) is not int or wall_cost < 0
+            or (wall_limit is not None and wall_cost > wall_limit))):
+        raise ValueError('recovered replay exceeds its original time allowance')
+    if (wall_limit != policy['replay'].get('wall_clock_ms')
+            or type(search_cost) is not int or search_cost < 0):
+        raise ValueError('recovery changed original resource limits or accounting')
     if (report.get('passed') is not True or final.get('formal_verified') is not True
             or status.get('formal_verified') is not True or final.get('execution_settled') is not True
             or final.get('revision') != status.get('revision') or final.get('event_hash') != status.get('journal_hash')

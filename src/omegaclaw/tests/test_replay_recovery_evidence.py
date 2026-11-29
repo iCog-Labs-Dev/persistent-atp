@@ -24,7 +24,7 @@ def evidence(refinement_export):
     graph.view.set_field(replay.node_id, 'receipt_artifact', receipt_ref)
     request = {key: receipt[key] for key in (
         'run_id', 'certificate_hash', 'input_artifact_hash', 'source_artifact_hash', 'environment_hash')}
-    request['budget'] = {'max_steps': 20}
+    request['budget'] = {'max_steps': 20, 'wall_clock_ms': DEFAULT_POLICY['replay']['wall_clock_ms']}
     operation = {'format': 'maths-ai-replay-operation-v1', 'replay_id': content_hash(request),
         'status': 'completed', 'request': request, 'receipt': receipt}
     provider = {'runs': [{'run_id': request['run_id'], 'admitted_max_steps': 40, 'consumed_steps': 3}],
@@ -68,6 +68,8 @@ def test_original_receipt_can_settle_after_provider_and_receiver_restart(evidenc
     lambda f, b, a, r, ops: a['replays'].append(a['replays'][0]),
     lambda f, b, a, r, ops: a['attempts'].append(a['attempts'][0]),
     lambda f, b, a, r, ops: a['runs'][0].update(consumed_steps=0),
+    lambda f, b, a, r, ops: a['replay_operations'][0].update(updated_at='changed-after-restart'),
+    lambda f, b, a, r, ops: a['replays'][0].update(cost=0),
     lambda f, b, a, r, ops: r['final'].update(execution_settled=None),
     lambda f, b, a, r, ops: r['final']['cycle']['bounded_usage'].update(replay=21),
     lambda f, b, a, r, ops: r['final']['cycle']['bounded_usage'].update(search=0),
@@ -87,3 +89,10 @@ def test_recovery_requires_an_export_at_the_reported_head(evidence):
     bundle = json.loads(values[4]); bundle['head'][1] = 'sha256:' + '0'*64
     values[4] = json.dumps(bundle).encode()
     with pytest.raises(ValueError): check(values)
+
+
+@pytest.mark.parametrize('field', ['source_artifact_hash', 'environment_hash', 'input_artifact_hash'])
+def test_changed_original_binding_is_rejected(evidence, field):
+    evidence[0]['request'][field] = 'sha256:' + '0' * 64
+    with pytest.raises(ValueError):
+        check(evidence)
