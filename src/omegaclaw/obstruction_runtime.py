@@ -67,7 +67,7 @@ def prepare_obstruction_context(workflow, operation, state):
             try:
                 if 'packet_artifact' not in entry:
                     dispatch = ObstructionLeaseCompiler(service.view, service.store, service.artifacts,
-                        ObstructionRuntimeConfig(max_tokens=8192)).compile(lease)
+                        ObstructionRuntimeConfig(max_tokens=8192, native_search_observations=state.get('native_search_observations', False))).compile(lease)
                     entry.update(packet_artifact=service.artifacts.put(dispatch.packet.content.encode('utf-8')),
                         manifest_artifact=service.artifacts.put(canonical_json(dispatch.manifest)),
                         payload_artifact=service.artifacts.put(canonical_json(dispatch.worker_input)))

@@ -40,7 +40,10 @@
     },
     "formal_state_ids": {
       "type": "array",
-      "items": { "type": "string", "pattern": "^[^/]+/fs-[1-9][0-9]*$" }
+      "items": {
+        "type": "string",
+        "pattern": "^[^/]+/fs-[1-9][0-9]*$"
+      }
     },
     "minimal_state_artifact": {
       "$ref": "#/$defs/sha256",
@@ -48,7 +51,9 @@
     },
     "diagnostic_artifacts": {
       "type": "array",
-      "items": { "$ref": "#/$defs/sha256" }
+      "items": {
+        "$ref": "#/$defs/sha256"
+      }
     },
     "repeated_failure_family": {
       "type": "string",
@@ -56,18 +61,24 @@
     },
     "premises_considered": {
       "type": "array",
-      "items": { "type": "string" }
+      "items": {
+        "type": "string"
+      }
     },
     "tactic_families_considered": {
       "type": "array",
-      "items": { "type": "string" }
+      "items": {
+        "type": "string"
+      }
     },
     "evidence": {
       "type": "array",
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["kind"],
+        "required": [
+          "kind"
+        ],
         "properties": {
           "kind": {
             "description": "Mirrors commit_gate.vocab.EvidenceKind (11.5).",
@@ -84,8 +95,12 @@
               "human-guidance"
             ]
           },
-          "artifact_hash": { "$ref": "#/$defs/sha256" },
-          "note": { "type": "string" }
+          "artifact_hash": {
+            "$ref": "#/$defs/sha256"
+          },
+          "note": {
+            "type": "string"
+          }
         }
       }
     },
@@ -104,6 +119,35 @@
     },
     "environment_hash": {
       "$ref": "#/$defs/sha256"
+    },
+    "native_search": {
+      "type": "object",
+      "description": "Versioned bound native observations; omitted for legacy packets.",
+      "required": [
+        "format",
+        "run_id",
+        "available",
+        "examples",
+        "coverage"
+      ],
+      "properties": {
+        "format": {
+          "const": "persistent-atp-native-observations-v1"
+        },
+        "run_id": {
+          "type": "string"
+        },
+        "available": {
+          "type": "boolean"
+        },
+        "examples": {
+          "type": "array",
+          "maxItems": 16
+        },
+        "coverage": {
+          "type": "object"
+        }
+      }
     }
   },
   "$defs": {

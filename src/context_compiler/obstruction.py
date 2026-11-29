@@ -35,7 +35,9 @@ as the budget shrinks, they therefore drop in the reverse order.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+import json
+from copy import deepcopy
+from dataclasses import dataclass, replace
 from typing import Any, Mapping, Protocol, Sequence, runtime_checkable
 
 from shared.vocab import (
@@ -389,6 +391,7 @@ class ObstructionPayload:
     minimal_state_artifact: str
     diagnostic_artifacts: tuple[str, ...]
     source_artifacts: tuple[SourceRef, ...]
+    native_search: dict | None = None
 
     def __post_init__(self) -> None:
         if OBSTRUCTION_ID_RE.fullmatch(self.obstruction_id) is None:
@@ -465,7 +468,10 @@ class ObstructionPayload:
 
     def to_dict(self) -> dict[str, Any]:
         """The complete payload, including research questions and sources."""
-        return _json_value(self)
+        value = _json_value(self)
+        if self.native_search is None:
+            value.pop("native_search", None)
+        return value
 
     def to_schema_dict(self) -> dict[str, Any]:
         """Projection matching ``schemas/obstruction.schema.json`` exactly."""
@@ -496,6 +502,8 @@ class ObstructionPayload:
             payload["evidence"] = evidence
         if self.suggested_escalation is not None:
             payload["suggested_escalation"] = self.suggested_escalation
+        if self.native_search is not None:
+            payload["native_search"] = self.native_search
         return payload
 
 
@@ -1239,6 +1247,7 @@ def compile_obstruction(
     formal_run_id: str | None = None,
     environment_hash: str | None = None,
     selection_policy: ContextSelectionPolicy = DEFAULT_CONTEXT_POLICY,
+    native_search: dict | None = None,
     compiler_version: str = "context/2",
     rendering_version: str = "text/1",
 ) -> ObstructionCompilation:
@@ -1339,6 +1348,7 @@ def compile_obstruction(
         minimal_state_artifact=(records.obstruction or {}).get('minimal_state_artifact') or selected[0].exact_state_hash,
         diagnostic_artifacts=diagnostic_hashes,
         source_artifacts=bundle.sources,
+        native_search=deepcopy(native_search),
     )
 
     sections = _build_sections(
@@ -1349,14 +1359,48 @@ def compile_obstruction(
         run_id=run_id,
         env_hash=env_hash,
     )
-    fit = _fit_to_budget(
-        sections,
-        request.text_budget or TextBudget(_UNBOUNDED),
-        counter,
-        selection_policy,
-    )
+    if native_search is not None:
+        if native_search.get('run_id') != run_id:
+            raise ContextValidationError('native observations belong to another formal run')
+        compiler_version, rendering_version = 'context/3', 'text/2'
+        aggregate = {k: v for k, v in native_search.items() if k != 'examples'}
+        # The fitted aggregate below reports exactly the delivered examples.
+        sections = (*sections, _Section('Native search observations',
+            (json.dumps(aggregate, sort_keys=True, ensure_ascii=True),), True),
+            *(_Section(f'Native trial {e["trial"]}',
+                (json.dumps(e, sort_keys=True, ensure_ascii=True),), False, priority=0)
+                for e in native_search.get('examples', [])))
+    active = sections
+    removed: set[str] = set()
+    score_breakdowns, selection_reasons = {}, {}
+    for _ in range(len(sections) + 2):
+        fit = _fit_to_budget(active, request.text_budget or TextBudget(_UNBOUNDED), counter, selection_policy)
+        score_breakdowns.update(fit.score_breakdowns)
+        selection_reasons.update(fit.reasons)
+        removed.update(section.key for section in fit.dropped)
+        if native_search is None:
+            break
+        delivered = deepcopy(native_search)
+        delivered['examples'] = [e for e in delivered['examples'] if f'Native trial {e["trial"]}' not in removed]
+        coverage = delivered['coverage']
+        coverage.update(selected=len(native_search['examples']), included=len(delivered['examples']),
+            omitted_by_text_budget=len(native_search['examples']) - len(delivered['examples']))
+        if coverage.get('total') is not None:
+            coverage['omitted'] = coverage['total'] - coverage['included']
+        aggregate = {k: v for k, v in delivered.items() if k != 'examples'}
+        lines = (json.dumps(aggregate, sort_keys=True, ensure_ascii=True),)
+        current = next(section for section in active if section.title == 'Native search observations')
+        payload = replace(payload, native_search=delivered)
+        if current.lines == lines:
+            break
+        # Never reintroduce an omitted section when coverage metadata changes
+        # token cost. This makes fitting deterministic and monotonically bounded.
+        active = tuple(replace(section, lines=lines) if section.title == current.title else section
+            for section in active if section.title not in removed)
+    else:
+        raise ContextValidationError('native observation coverage did not reach a stable budget fit')
     content = fit.text
-    dropped = tuple(section.key for section in fit.dropped)
+    dropped = tuple(section.title for section in sections if section.title in removed)
 
     kernel = task.kernel
     decisions = (
@@ -1376,8 +1420,8 @@ def compile_obstruction(
             section_of=_section_index(sections),
             dropped=set(dropped),
             left_out=left_out,
-            score_breakdowns=fit.score_breakdowns,
-            selection_reasons=fit.reasons,
+            score_breakdowns=score_breakdowns,
+            selection_reasons=selection_reasons,
             selection_policy=selection_policy.name,
         ),
     )
@@ -1400,7 +1444,11 @@ def compile_obstruction(
             cost_normalization="counter.count(render([section])) / text_budget.max_tokens",
         )},
         token_counter_config=token_counter_manifest(counter),
+        extra_budgets={"native_observation_coverage": payload.native_search["coverage"]} if native_search is not None else None,
     )
+    if native_search is not None:
+        result = replace(result, manifest={**result.manifest, "native_search": {
+            key: value for key, value in payload.native_search.items() if key not in {"examples", "repeated_command_sets"}}})
     return ObstructionCompilation(payload=payload, packet=packet, result=result)
 
 

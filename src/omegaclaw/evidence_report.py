@@ -41,6 +41,9 @@ def search_metadata(service, proof):
         row = {'run_id': run.node_id, 'binding_artifact': ref, 'profile': None, 'metadata_incomplete': True}
         if ref:
             binding = json.loads(service.artifacts.get(ref))
+            if 'request' in binding:
+                from mathproof.search_observations import read_native_search
+                row['native_search'] = read_native_search(service.view, service.artifacts, run.node_id)
             snapshot = binding['snapshot']
             resolved = snapshot['resolved']
             row.update({k: resolved.get(k) for k in ('profile', 'backend', 'profile_config_hash', 'model', 'environment_hash')})

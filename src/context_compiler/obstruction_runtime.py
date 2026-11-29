@@ -45,8 +45,11 @@ class ObstructionRuntimeConfig:
     require_complete_retrieval: bool = True
     selection_policy: ContextSelectionPolicy = DEFAULT_CONTEXT_POLICY
     token_counter: TokenCounter | None = None
+    native_search_observations: bool = False
 
     def __post_init__(self) -> None:
+        if type(self.native_search_observations) is not bool:
+            raise ContextValidationError("native_search_observations must be boolean")
         if not isinstance(self.consumer_worker_class, WorkerClass):
             raise ContextValidationError(
                 "consumer_worker_class must be a WorkerClass"
@@ -203,6 +206,8 @@ def compile_obstruction_for_lease(
             f"obstruction retrieval is incomplete: {detail}"
         )
 
+    from mathproof.search_observations import read_native_search
+    observations = read_native_search(snapshot.view, artifacts, resolved.formal_run_id) if config.native_search_observations else None
     compilation = compile_obstruction(
         request,
         collection.bundle,
@@ -213,6 +218,7 @@ def compile_obstruction_for_lease(
         environment_hash=resolved.environment_hash,
         selection_policy=config.selection_policy,
         token_counter=config.token_counter,
+        native_search=observations,
     )
     return CompiledDispatch.from_compilation(
         lease=lease,
