@@ -77,3 +77,44 @@ def test_withdrawn_current_claim_does_not_prevent_original_cost_settlement(resea
     assert outcome['error_code']==STALE_CODE and outcome['execution_settled'] is True
     assert research.state()['identity']==original and len(research.llm.history)==1
     assert research.service.store.head('p1')==head
+
+
+@pytest.mark.parametrize('artifact', ['packet_artifact', 'manifest_artifact', 'payload_artifact'])
+@pytest.mark.parametrize('fault', ['missing', 'corrupt'])
+def test_committed_recovery_requires_original_artifact(research, monkeypatch, artifact, fault):
+    from omegaclaw.contracts import ContractError
+
+    service = research.service
+    save = service.jobs.save_research
+
+    def interrupt(operation, state):
+        if state.get('phase') == 'committed':
+            raise SystemExit('interrupted after journal append')
+        return save(operation, state)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(service.jobs, 'save_research', interrupt)
+        with pytest.raises(SystemExit):
+            research.run()
+    original = research.state()
+    publish_b(research)
+    head = service.store.head('p1')
+    read = service.artifacts.get
+
+    def unavailable(ref):
+        if ref == original['identity'][artifact]:
+            if fault == 'missing':
+                raise KeyError(ref)
+            return b'corrupt original'
+        return read(ref)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(service.artifacts, 'get', unavailable)
+        with pytest.raises(ContractError, match='compiled obstruction packet'):
+            research.run()
+    assert research.state() == original
+    assert all(service.view.node(node_id) for node_id in original['hypothesis_ids'])
+    research.run()
+    assert research.state()['phase'] == 'committed'
+    assert service.store.head('p1') == head
+    assert len(research.llm.history) == 1

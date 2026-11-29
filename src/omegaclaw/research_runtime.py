@@ -164,8 +164,8 @@ class ResearchWorkflow:
             packet_bytes = service.artifacts.get(packet_ref)
             manifest_bytes = service.artifacts.get(manifest_ref)
             payload_bytes = service.artifacts.get(payload_ref)
-        except (KeyError, ValueError) as exc:
-            raise ContractError("compiled obstruction packet artifact is missing") from exc
+        except (KeyError, ValueError, OSError, ArtifactNotFoundError, ArtifactIntegrityError) as exc:
+            raise ContractError("compiled obstruction packet artifact is missing or corrupt") from exc
         if any(hash_content(raw) != ref for raw, ref in (
                 (packet_bytes, packet_ref), (manifest_bytes, manifest_ref), (payload_bytes, payload_ref))):
             raise ContractError("compiled obstruction packet bytes fail their content addresses")
@@ -301,6 +301,7 @@ class ResearchWorkflow:
             if any(node.label != op.label or dict(node.fields) != dict(op.fields)
                    for node, op in zip(existing, ops, strict=True)):
                 raise ContractError("previous research result conflicts with committed hypotheses")
+            self._original_context(state["identity"])
             outcome = self._outcome(proof_id, obstruction_id, state["hypothesis_ids"], state)
             state.update(phase="committed", outcome=outcome)
             self.service.jobs.save_research(operation_id, state)
