@@ -21,6 +21,47 @@ from .coverage_probe import write_report
 from .deployment_manifest import load_manifest, source_identity, require_image_sources
 
 CORE_JOBS = {'container-reference', 'core', 'coordinator-runtime', 'installed-package', 'mork-native', 'test (3.11)', 'test (3.13)'}
+NATIVE_MINIMUMS = {
+    'maths_ai/accepted_gnn/tests/test_constructed_actions.py': 2,
+    'maths_ai/formal/tests/test_constructed_native.py': 2,
+    'maths_ai/formal/tests/test_frozen_native.py': 2,
+    'maths_ai/formal/tests/test_replay_receipts.py': 6,
+}
+REUSE_MINIMUMS = {'src/omegaclaw/tests/test_mathlib_reuse_integration.py': 5}
+
+
+def require_execution(record, minimums):
+    if (record.get('passed') is not True or record.get('execution_status') != 'executed'
+            or type(record.get('pytest_exit_code')) is not int or record['pytest_exit_code'] != 0
+            or record.get('skipped') != [] or set(record.get('required', [])) != set(minimums)):
+        raise ValueError('required native tests lack successful unskipped execution evidence')
+    for path, minimum in minimums.items():
+        count = (record.get('executed') or {}).get(path)
+        declared = (record.get('minimums') or {}).get(path)
+        if type(count) is not int or type(declared) is not int or count < declared or declared < minimum:
+            raise ValueError('required native test counts are missing or insufficient: ' + path)
+
+
+def require_native(record):
+    require_execution(record.get('native') or {}, NATIVE_MINIMUMS)
+    require_execution(record.get('controlled_reuse') or {}, REUSE_MINIMUMS)
+
+
+def require_live(record):
+    refinement = record.get('refinement') or {}
+    evidence = refinement.get('refinement') or {}
+    replay = record.get('replay') or {}
+    if (refinement.get('passed') is not True or evidence.get('mathematical_outcome') != 'verified-refinement'
+            or evidence.get('execution_settled') is not True or not evidence.get('research_receipt')
+            or replay.get('passed') is not True or replay.get('provider_replays') != 1
+            or replay.get('automatic_replacement_replay') is not False or replay.get('execution_settled') is not True):
+        raise ValueError('release lacks executed live refinement or original-receipt recovery checks')
+    for target in ('receiver', 'provider'):
+        restart = record.get(target) or {}
+        if (restart.get('passed') is not True or restart.get('target') != target
+                or any(restart.get(key) is not True for key in ('identity_preserved', 'no_replacement_attempt',
+                    'budget_preserved', 'task_identity_preserved', 'original_operation_refs_preserved'))):
+            raise ValueError('release lacks original-work restart evidence: ' + target)
 
 
 def host_identity():
@@ -58,10 +99,17 @@ def collect_ci(repository, run_id, *, execute=subprocess.check_output):
         if artifact.get('digest') and artifact['digest'] != digest:
             raise ValueError('downloaded CI evidence artifact checksum differs')
         with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+            read_json = lambda name: json.loads(archive.read(name))
             result['release_evidence'] = {'artifact_id': artifact['id'], 'archive_hash': digest,
-                'live_status': json.loads(archive.read('live-status.json')),
-                'source': json.loads(archive.read('source.json')),
-                'image_sources': json.loads(archive.read('native/image-sources.json'))}
+                'live_status': read_json('live-status.json'),
+                'source': read_json('source.json'), 'image_sources': read_json('native/image-sources.json'),
+                'native_execution': {'native': read_json('native/native/native-provider-coverage.json'),
+                    'controlled_reuse': read_json('native/controlled-reuse/controlled-reuse-coverage.json')}}
+            if result['release_evidence']['live_status'].get('execution_status') == 'passed':
+                result['release_evidence']['live_checks'] = {
+                    'refinement': read_json('live/refinement/report.json'),
+                    'replay': read_json('live/replay/replay-recovery-check.json'),
+                    **{target: read_json('live/' + target + '/restart-check.json') for target in ('receiver', 'provider')}}
     return result
 
 
@@ -95,11 +143,14 @@ def qualify(baseline, reproduction, core_ci, release_ci):
         if not record.get('cache_provenance') or not record.get('measurements'):
             raise ValueError('installation cache provenance or cost measurements are absent')
         require_image_sources(record.get('image_sources') or {}, record['source'])
+        require_native(record.get('native_execution') or {})
     release_evidence = release_ci.get('release_evidence') or {}
     if (release_evidence.get('live_status', {}).get('execution_status') != 'passed'
             or release_evidence.get('source') != baseline['source']):
         raise ValueError('release CI lacks passed live checks and matching retained source identities')
     require_image_sources(release_evidence.get('image_sources') or {}, baseline['source'])
+    require_native(release_evidence.get('native_execution') or {})
+    require_live(release_evidence.get('live_checks') or {})
     return {'format': 'persistent-atp-release-qualification-v1', 'qualified': True, 'commit': commit,
         'core_ci': require_remote(core_ci, commit, '.github/workflows/ci.yml', CORE_JOBS),
         'release_ci': require_remote(release_ci, commit, '.github/workflows/release-acceptance.yml', {'storage', 'native-and-live'}),
@@ -130,10 +181,10 @@ def reproduce(root, output, *, run=subprocess.run):
             result = run(['bash', str(root / 'scripts/release-native-acceptance.sh'), str(output / 'installation')],
                 cwd=root, env=env, stdout=stream, stderr=subprocess.STDOUT, timeout=10800)
         if result.returncode: raise ValueError('installation or native acceptance failed; retained installation.log')
-        for name in ('native/native-provider-coverage.json', 'controlled-reuse/controlled-reuse-coverage.json'):
-            evidence = json.loads((output / 'installation' / name).read_text())
-            if evidence.get('passed') is not True or evidence.get('skipped'):
-                raise ValueError('required native acceptance lacks passing execution evidence')
+        report['native_execution'] = {key: json.loads((output / 'installation' / name).read_text())
+            for key, name in [('native', 'native/native-provider-coverage.json'),
+                ('controlled_reuse', 'controlled-reuse/controlled-reuse-coverage.json')]}
+        require_native(report['native_execution'])
         report['image_sources'] = json.loads((output / 'installation/image-sources.json').read_text())
         require_image_sources(report['image_sources'], report['source'])
         report['cache_provenance']['native_build'] = json.loads((output / 'installation/lean-build.json').read_text())

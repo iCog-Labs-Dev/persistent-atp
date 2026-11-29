@@ -6,8 +6,13 @@ from pathlib import Path
 
 import pytest
 
-from omegaclaw.release_qualification import CORE_JOBS, collect_ci, qualify, reproduce
+from omegaclaw.release_qualification import CORE_JOBS, NATIVE_MINIMUMS, REUSE_MINIMUMS, collect_ci, qualify, reproduce
 from omegaclaw.deployment_manifest import IMAGE_TAGS
+
+
+def coverage(minimums):
+    return {'passed': True, 'execution_status': 'executed', 'pytest_exit_code': 0, 'skipped': [],
+        'required': list(minimums), 'minimums': dict(minimums), 'executed': dict(minimums)}
 
 
 def reports():
@@ -21,6 +26,7 @@ def reports():
         'source': source, 'image_sources': deepcopy(images), 'manifest_sha256': 'manifest', 'execution_status': 'passed',
         'host': {'fingerprint': 'host-one', 'os': 'Linux', 'architecture': 'x86_64'},
         'cache_provenance': {'mathlib': 'pinned-cache'}, 'measurements': {'elapsed_seconds': 1}}
+    baseline['native_execution'] = {'native': coverage(NATIVE_MINIMUMS), 'controlled_reuse': coverage(REUSE_MINIMUMS)}
     other = deepcopy(baseline); other['host']['fingerprint'] = 'host-two'
     def remote(workflow, jobs):
         return {'format': 'persistent-atp-remote-ci-v1', 'repository': 'owner/repo',
@@ -30,6 +36,14 @@ def reports():
     ci = remote('.github/workflows/ci.yml', CORE_JOBS)
     release = remote('.github/workflows/release-acceptance.yml', {'storage', 'native-and-live'})
     release['release_evidence'] = {'source': baseline['source'], 'live_status': {'execution_status': 'passed'}, 'image_sources': deepcopy(images)}
+    release['release_evidence']['native_execution'] = deepcopy(baseline['native_execution'])
+    release['release_evidence']['live_checks'] = {
+        'refinement': {'passed': True, 'refinement': {'mathematical_outcome': 'verified-refinement',
+            'execution_settled': True, 'research_receipt': {'raw_hash': 'captured'}}},
+        'replay': {'passed': True, 'provider_replays': 1, 'automatic_replacement_replay': False, 'execution_settled': True},
+        **{target: {'passed': True, 'target': target, **{key: True for key in ('identity_preserved',
+            'no_replacement_attempt', 'budget_preserved', 'task_identity_preserved', 'original_operation_refs_preserved')}}
+            for target in ('receiver', 'provider')}}
     return baseline, other, ci, release
 
 
@@ -89,7 +103,12 @@ def test_release_ci_collection_retains_actual_built_image_inventories():
     with zipfile.ZipFile(stream, 'w') as archive:
         for name, value in [('source.json', release['release_evidence']['source']),
                 ('live-status.json', release['release_evidence']['live_status']),
-                ('native/image-sources.json', release['release_evidence']['image_sources'])]:
+                ('native/image-sources.json', release['release_evidence']['image_sources']),
+                ('native/native/native-provider-coverage.json', release['release_evidence']['native_execution']['native']),
+                ('native/controlled-reuse/controlled-reuse-coverage.json', release['release_evidence']['native_execution']['controlled_reuse']),
+                *[('live/' + stage + '/' + name, release['release_evidence']['live_checks'][stage])
+                    for stage, name in [('refinement', 'report.json'), ('replay', 'replay-recovery-check.json'),
+                        ('receiver', 'restart-check.json'), ('provider', 'restart-check.json')]]]:
             archive.writestr(name, json.dumps(value))
     raw = stream.getvalue()
     def api(command, **kwargs):
@@ -116,7 +135,7 @@ def test_reproduction_checks_built_images_before_marking_installation_passed(tmp
         output = Path(command[-1]); output.mkdir(parents=True)
         for name in ('native/native-provider-coverage.json', 'controlled-reuse/controlled-reuse-coverage.json'):
             path = output / name; path.parent.mkdir()
-            path.write_text(json.dumps({'passed': True, 'skipped': 0}))
+            path.write_text(json.dumps(coverage(NATIVE_MINIMUMS if name.startswith('native/') else REUSE_MINIMUMS)))
         source = source_identity(root)
         images = {'format': 'persistent-atp-built-image-sources-v1', 'passed': True, 'source': source,
             'images': {role: {'tag': tag, 'image_id': 'sha256:' + f'{i:064x}', 'source': source}
@@ -127,3 +146,16 @@ def test_reproduction_checks_built_images_before_marking_installation_passed(tmp
         return SimpleNamespace(returncode=0)
     result = reproduce(root, tmp_path / 'reproduction', run=run)
     assert result['execution_status'] == ('failed' if stale_image else 'passed')
+
+
+@pytest.mark.parametrize('change', ['no-counts', 'under-count', 'skipped', 'no-live-checks', 'no-recovery', 'no-provenance'])
+def test_summary_labels_cannot_replace_required_execution_evidence(change):
+    values = reports()
+    baseline, other, core, release = values
+    if change == 'no-counts': other['native_execution']['native'].pop('executed')
+    elif change == 'under-count': other['native_execution']['native']['executed'][next(iter(NATIVE_MINIMUMS))] = 1
+    elif change == 'skipped': other['native_execution']['controlled_reuse']['skipped'] = ['required-test']
+    elif change == 'no-live-checks': release['release_evidence'].pop('live_checks')
+    elif change == 'no-recovery': release['release_evidence']['live_checks']['replay']['provider_replays'] = 2
+    else: release['release_evidence']['live_checks']['refinement']['refinement'].pop('research_receipt')
+    with pytest.raises(ValueError): qualify(*values)
