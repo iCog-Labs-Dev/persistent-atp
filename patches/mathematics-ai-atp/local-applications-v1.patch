@@ -1,0 +1,442 @@
+diff --git a/maths_ai/accepted_gnn/best_first.py b/maths_ai/accepted_gnn/best_first.py
+index ad4a5c9..06037b8 100644
+--- a/maths_ai/accepted_gnn/best_first.py
++++ b/maths_ai/accepted_gnn/best_first.py
+@@ -1,6 +1,7 @@
+ """Frozen GNN 1315dca parent/action best-first search, reused by formal runs."""
+ 
+ import asyncio
++from collections import deque
+ from dataclasses import asdict, dataclass
+ import hashlib
+ import heapq
+@@ -56,6 +57,7 @@ async def search_gnn(policy, session, header, verifier, *, budget=None, checkpoi
+         "nodes": [], "expansions": [], "trials": [], "verifications": [], "accepted_path": [],
+         "pruned_depth": 0, "duplicate_candidates": 0, "frontier_size": 0}
+     frontier, snapshots = [], {}
++    reserved, dispatched = deque(), set()
+     sequence, call_limited = 0, False
+ 
+     def remaining():
+@@ -106,6 +108,11 @@ async def search_gnn(policy, session, header, verifier, *, budget=None, checkpoi
+             expansion["candidates"].append({**candidate.to_dict(), "path_cost": cost})
+             heapq.heappush(frontier, (cost, sequence, identity, candidate))
+             sequence += 1
++        expansion['local_applications'] = getattr(prediction, 'application_summary', None)
++        for application in getattr(prediction, 'reserved', ()):
++            reserved.append((node['cost'], sequence, identity, application))
++            expansion.setdefault('reserved_applications', []).append(application.to_dict())
++            sequence += 1
+         save()
+ 
+     try:
+@@ -116,7 +123,7 @@ async def search_gnn(policy, session, header, verifier, *, budget=None, checkpoi
+         report["nodes"].append({"id": 0, "parent": None, "action": None, "cost": 0.0,
+             "depth": 0, "state_id": root.state_id, "goals": list(root.goals)})
+         expand(0)
+-        while frontier:
++        while frontier or reserved:
+             if remaining() <= 0:
+                 report["status"] = "time_budget"
+                 break
+@@ -126,9 +133,14 @@ async def search_gnn(policy, session, header, verifier, *, budget=None, checkpoi
+             if len(report["nodes"]) >= budget.nodes:
+                 report["status"] = "node_budget"
+                 break
+-            cost, _, parent, candidate = heapq.heappop(frontier)
++            is_reserved = bool(reserved)
++            cost, _, parent, candidate = reserved.popleft() if is_reserved else heapq.heappop(frontier)
++            if (parent, candidate.code) in dispatched: continue
++            dispatched.add((parent, candidate.code))
+             report["tactic_trials"] += 1
+             trial = {"parent": parent, "code": candidate.code, "path_cost": cost, "status": "pending"}
++            trial['id'] = len(report['trials'])
++            if is_reserved: trial['construction'] = candidate.to_dict()
+             report["trials"].append(trial)
+             save()
+             trial_started = time.monotonic()
+diff --git a/maths_ai/accepted_gnn/constructed_policy.py b/maths_ai/accepted_gnn/constructed_policy.py
+index fadecf2..eabfa48 100644
+--- a/maths_ai/accepted_gnn/constructed_policy.py
++++ b/maths_ai/accepted_gnn/constructed_policy.py
+@@ -131,3 +131,22 @@ class ConstructedPolicy(LiveJointPolicy):
+                 break
+         candidates.sort(key=lambda candidate: candidate.log_probability, reverse=True)
+         return SimpleNamespace(candidates=candidates, rejected=rejected)
++
++
++class LocalApplicationPolicy(ConstructedPolicy):
++    @torch.no_grad()
++    def predict(self, payload, *, top_k=8):
++        from .local_applications import construct
++        prediction = super().predict(payload, top_k=top_k)
++        try:
++            applications, summary = construct(payload)
++        except (RenderError, KeyError, TypeError, IndexError) as error:
++            from .local_applications import LIMITS
++            applications, summary = [], {'eligible': 0, 'generated': 0,
++                'exclusions': [{'reason': str(error)}], 'limits': LIMITS}
++        prediction.reserved = applications[:1]
++        prediction.application_summary = summary
++        if prediction.reserved:
++            summary['displaced'] = [c.to_dict() for c in prediction.candidates[top_k-1:]]
++            prediction.candidates = prediction.candidates[:top_k-1]
++        return prediction
+diff --git a/maths_ai/accepted_gnn/local_applications.py b/maths_ai/accepted_gnn/local_applications.py
+new file mode 100644
+index 0000000..77794e0
+--- /dev/null
++++ b/maths_ai/accepted_gnn/local_applications.py
+@@ -0,0 +1,134 @@
++"""Bounded first-order local applications; observations supply terms, never code."""
++from dataclasses import dataclass
++from itertools import islice, product
++
++from .constructed_actions import expression
++from .flat_actions import FlatReference, RenderError, resolve_references
++
++PROFILE = 'constructed-local-applications-v1'
++LIMITS = {'premises': 4, 'tuples': 4, 'locals': 64, 'terms': 32, 'expression_nodes': 512}
++
++
++def nodes(expr):
++    pending = [expr]
++    for _ in range(LIMITS['expression_nodes']):
++        if not pending: return
++        item = pending.pop()
++        yield item
++        if isinstance(item, list): pending.extend(reversed(item))
++    if pending: raise RenderError('application_expression_limit')
++
++
++def parse(text):
++    if not isinstance(text, str) or len(text) > 32768: raise RenderError('application_expression_limit')
++    value = expression(text)
++    list(nodes(value))
++    return value
++
++
++def head(expr):
++    return expr[1] if isinstance(expr, list) and expr[:1] == [':app'] else expr
++
++
++def match(pattern, target, values, arity):
++    if isinstance(pattern, str) and pattern.isdecimal() and int(pattern) < arity:
++        index = arity - 1 - int(pattern)
++        if index in values: return values[index] == target
++        values[index] = target
++        return True
++    if not isinstance(pattern, list) or not isinstance(target, list): return pattern == target
++    if len(pattern) != len(target) or not pattern: return pattern == target
++    if pattern[0] in {':c', ':fv', ':lit', ':instance-of'}: return pattern == target
++    if pattern[0] == ':arg':
++        return pattern[:3] == target[:3] and match(pattern[3], target[3], values, arity)
++    if pattern[0] != ':app' or target[0] != ':app': return pattern == target
++    return all(match(a, b, values, arity) for a, b in zip(pattern[1:], target[1:]))
++
++
++@dataclass(frozen=True)
++class Term:
++    kind: str
++    identity: object
++    type: object
++    expr: object
++
++
++@dataclass(frozen=True)
++class Application:
++    code: str
++    premise: int
++    arguments: tuple
++    match_class: str
++    tactic: str = 'simpa'
++
++    def to_dict(self):
++        return {'code': self.code, 'tactic': self.tactic, 'origin': PROFILE,
++            'premise_index': self.premise, 'match_class': self.match_class,
++            'arguments': [{'kind': t.kind, 'identity': t.identity} for t in self.arguments],
++            'priority_kind': 'reserved-local-application; not a neural probability'}
++
++
++def construct(payload):
++    rejected, candidates, eligible = [], [], 0
++    target = parse(payload['target']['modelSexp'])
++    context = payload['vars']
++    if not isinstance(context, list): raise RenderError('application_context_missing')
++    terms = []
++    for local in context[:LIMITS['locals']]:
++        try:
++            ref = FlatReference('local', local['contextIndex'])
++            resolve_references([ref], context)
++
++            if len(terms) < LIMITS['terms'] // 2:
++                terms.append(Term('local', ref.identity, parse(local['type']['modelSexp']), [':fv', 'FV'+str(ref.identity)]))
++        except (RenderError, KeyError, TypeError) as error:
++            rejected.append({'premise_index': local.get('contextIndex'), 'reason': str(error)})
++    for expr in nodes(target):
++        if isinstance(expr, list) and expr[:2] == [':app', [':c', 'OfNat.ofNat']] and len(expr) >= 4:
++            domain, literal = expr[2], expr[3]
++            if (isinstance(domain, list) and domain[:1] == [':arg'] and isinstance(literal, list)
++                    and literal[:1] == [':arg'] and isinstance(literal[3], list) and literal[3][:1] == [':lit']):
++                numeral = literal[3][1]
++                if isinstance(numeral, str) and numeral.isascii() and numeral.isdecimal() and len(numeral) <= 32:
++                    term = Term('numeral', numeral, domain[3], expr)
++                    if term not in terms: terms.append(term)
++        if len(terms) >= LIMITS['terms']: break
++    # Keep target numerals even when a large context precedes them.
++    terms = [t for t in terms if t.kind == 'numeral'] + [t for t in terms if t.kind == 'local']
++    terms = terms[:LIMITS['terms']]
++    for local in context[:LIMITS['locals']]:
++        try:
++            premise = FlatReference('local', local['contextIndex'])
++            name, = resolve_references([premise], context)
++            result, domains = parse(local['type']['modelSexp']), []
++            while isinstance(result, list) and len(result) == 5 and result[:1] == [':forall'] and result[2] == ':explicit' and len(domains) < 2:
++                domain = result[3]
++                if any(isinstance(x, str) and x.isdecimal() for x in nodes(domain)):
++                    raise RenderError('dependent_application_unsupported')
++                domains.append(domain); result = result[4]
++            if not domains or (isinstance(result, list) and result[:1] == [':forall']) or head(result) != head(target): continue
++            pools = [[t for t in terms if t.type == domain] for domain in domains]
++            if any(not pool for pool in pools): continue
++            if eligible >= LIMITS['premises']:
++                rejected.append({'premise_index': premise.identity, 'reason': 'application_premise_limit'}); continue
++            eligible += 1
++            tuples, substitutions = [], {}
++            if match(result, target, substitutions, len(domains)) and len(substitutions) == len(domains):
++                selected = tuple(next((t for t in pool if t.expr == substitutions[i]), None) for i, pool in enumerate(pools))
++                if all(t is not None for t in selected): tuples.append((selected, 'exact-structural'))
++            for args in islice(product(*pools), LIMITS['tuples']):
++                if not any(args == old for old, _ in tuples): tuples.append((args, 'simplification-heuristic'))
++            for args, kind in tuples[:LIMITS['tuples']]:
++                rendered = []
++                for term in args:
++                    if term.kind == 'local':
++                        word, = resolve_references([FlatReference('local', term.identity)], context)
++                    else: word = term.identity
++                    rendered.append('(' + word + ')')
++                candidates.append(Application('simpa using ' + ' '.join([name, *rendered]), premise.identity, args, kind))
++        except (RenderError, KeyError, TypeError, IndexError) as error:
++            rejected.append({'premise_index': local.get('contextIndex'), 'reason': str(error)})
++    candidates.sort(key=lambda c: (c.match_class != 'exact-structural',
++        -sum(t.kind == 'numeral' or t.expr in list(nodes(target)) for t in c.arguments), c.premise,
++        tuple((t.kind, str(t.identity)) for t in c.arguments)))
++    return candidates, {'eligible': eligible, 'generated': len(candidates), 'exclusions': rejected, 'limits': LIMITS}
+diff --git a/maths_ai/accepted_gnn/tests/fixtures/functional-equation-observation.json b/maths_ai/accepted_gnn/tests/fixtures/functional-equation-observation.json
+new file mode 100644
+index 0000000..10e9650
+--- /dev/null
++++ b/maths_ai/accepted_gnn/tests/fixtures/functional-equation-observation.json
+@@ -0,0 +1,42 @@
++{
++  "isConversion": false,
++  "name": "_uniq.15775",
++  "target": {
++    "modelSexp": "(:app (:c Eq) (:arg :implicit-type 0 (:c Real)) (:arg :explicit 1 (:app (:fv FV1) (:arg :explicit 0 (:app (:c OfNat.ofNat) (:arg :implicit-type 0 (:c Real)) (:arg :explicit 1 (:lit 0)) (:arg :instance 2 (:instance-of (:app (:c OfNat) (:arg :explicit 0 (:c Real)) (:arg :explicit 1 (:lit 0))))))))) (:arg :explicit 2 (:app (:c OfNat.ofNat) (:arg :implicit-type 0 (:c Real)) (:arg :explicit 1 (:lit 0)) (:arg :instance 2 (:instance-of (:app (:c OfNat) (:arg :explicit 0 (:c Real)) (:arg :explicit 1 (:lit 0))))))))",
++    "modelSexpVersion": 1,
++    "pp": "atp_h0 0 = 0",
++    "sexp": "((:c Eq) (:c Real) ((:fv _uniq.15762) ((:c OfNat.ofNat) (:c Real) (:lit 0) ((:c Zero.toOfNat0) (:c Real) (:c Real.instZero)))) ((:c OfNat.ofNat) (:c Real) (:lit 0) ((:c Zero.toOfNat0) (:c Real) (:c Real.instZero))))"
++  },
++  "vars": [
++    {
++      "binderRole": ":explicit",
++      "contextIndex": 1,
++      "isInaccessible": false,
++      "isInstance": false,
++      "isLet": false,
++      "name": "_uniq.15762",
++      "type": {
++        "modelSexp": "(:forall _ :explicit (:c Real) (:c Real))",
++        "modelSexpVersion": 1,
++        "pp": "\u211d \u2192 \u211d",
++        "sexp": "(:forall _ (:c Real) (:c Real))"
++      },
++      "userName": "atp_h0"
++    },
++    {
++      "binderRole": ":explicit",
++      "contextIndex": 2,
++      "isInaccessible": false,
++      "isInstance": false,
++      "isLet": false,
++      "name": "_uniq.15774",
++      "type": {
++        "modelSexp": "(:forall x :explicit (:c Real) (:forall y :explicit (:c Real) (:app (:c Eq) (:arg :implicit-type 0 (:c Real)) (:arg :explicit 1 (:app (:fv FV1) (:arg :explicit 0 (:app (:c HAdd.hAdd) (:arg :implicit-type 0 (:c Real)) (:arg :implicit-type 1 (:c Real)) (:arg :implicit-type 2 (:c Real)) (:arg :instance 3 (:instance-of (:app (:c HAdd) (:arg :explicit 0 (:c Real)) (:arg :explicit 1 (:c Real)) (:arg :explicit 2 (:c Real))))) (:arg :explicit 4 (:app (:c HPow.hPow) (:arg :implicit-type 0 (:c Real)) (:arg :implicit-type 1 (:c Nat)) (:arg :implicit-type 2 (:c Real)) (:arg :instance 3 (:instance-of (:app (:c HPow) (:arg :explicit 0 (:c Real)) (:arg :explicit 1 (:c Nat)) (:arg :explicit 2 (:c Real))))) (:arg :explicit 4 1) (:arg :explicit 5 (:app (:c OfNat.ofNat) (:arg :implicit-type 0 (:c Nat)) (:arg :explicit 1 (:lit 2)) (:arg :instance 2 (:instance-of (:app (:c OfNat) (:arg :explicit 0 (:c Nat)) (:arg :explicit 1 (:lit 2))))))))) (:arg :explicit 5 0))))) (:arg :explicit 2 (:app (:c HAdd.hAdd) (:arg :implicit-type 0 (:c Real)) (:arg :implicit-type 1 (:c Real)) (:arg :implicit-type 2 (:c Real)) (:arg :instance 3 (:instance-of (:app (:c HAdd) (:arg :explicit 0 (:c Real)) (:arg :explicit 1 (:c Real)) (:arg :explicit 2 (:c Real))))) (:arg :explicit 4 (:app (:c HPow.hPow) (:arg :implicit-type 0 (:c Real)) (:arg :implicit-type 1 (:c Nat)) (:arg :implicit-type 2 (:c Real)) (:arg :instance 3 (:instance-of (:app (:c HPow) (:arg :explicit 0 (:c Real)) (:arg :explicit 1 (:c Nat)) (:arg :explicit 2 (:c Real))))) (:arg :explicit 4 (:app (:fv FV1) (:arg :explicit 0 1))) (:arg :explicit 5 (:app (:c OfNat.ofNat) (:arg :implicit-type 0 (:c Nat)) (:arg :explicit 1 (:lit 2)) (:arg :instance 2 (:instance-of (:app (:c OfNat) (:arg :explicit 0 (:c Nat)) (:arg :explicit 1 (:lit 2))))))))) (:arg :explicit 5 (:app (:fv FV1) (:arg :explicit 0 0))))))))",
++        "modelSexpVersion": 1,
++        "pp": "\u2200 (x y : \u211d), atp_h0 (x ^ 2 + y) = atp_h0 x ^ 2 + atp_h0 y",
++        "sexp": "(:forall x (:c Real) (:forall y (:c Real) ((:c Eq) (:c Real) ((:fv _uniq.15762) ((:c HAdd.hAdd) (:c Real) (:c Real) (:c Real) ((:c instHAdd) (:c Real) (:c Real.instAdd)) ((:c HPow.hPow) (:c Real) (:c Nat) (:c Real) ((:c instHPow) (:c Real) (:c Nat) ((:c Monoid.toNatPow) (:c Real) (:c Real.instMonoid))) 1 ((:c OfNat.ofNat) (:c Nat) (:lit 2) ((:c instOfNatNat) (:lit 2)))) 0)) ((:c HAdd.hAdd) (:c Real) (:c Real) (:c Real) ((:c instHAdd) (:c Real) (:c Real.instAdd)) ((:c HPow.hPow) (:c Real) (:c Nat) (:c Real) ((:c instHPow) (:c Real) (:c Nat) ((:c Monoid.toNatPow) (:c Real) (:c Real.instMonoid))) ((:fv _uniq.15762) 1) ((:c OfNat.ofNat) (:c Nat) (:lit 2) ((:c instOfNatNat) (:lit 2)))) ((:fv _uniq.15762) 0)))))"
++      },
++      "userName": "atp_h1"
++    }
++  ]
++}
+diff --git a/maths_ai/accepted_gnn/tests/test_local_applications.py b/maths_ai/accepted_gnn/tests/test_local_applications.py
+new file mode 100644
+index 0000000..32b2b5d
+--- /dev/null
++++ b/maths_ai/accepted_gnn/tests/test_local_applications.py
+@@ -0,0 +1,77 @@
++import asyncio
++from types import SimpleNamespace
++import pytest
++
++from maths_ai.accepted_gnn.local_applications import construct
++from maths_ai.accepted_gnn.best_first import search_gnn, GnnSearchBudget
++
++
++def local(i, name, type):
++    return {'contextIndex': i, 'name': 'local'+str(i), 'userName': name, 'type': {'modelSexp': type}}
++
++
++def numeral(n):
++    return f'(:app (:c OfNat.ofNat) (:arg :implicit-type 0 (:c Nat)) (:arg :explicit 1 (:lit {n})))'
++
++
++def goal(a, b):
++    return {'target': {'modelSexp': f'(:app (:fv FV1) (:arg :explicit 0 {a}) (:arg :explicit 1 {b}))'},
++        'vars': [local(1, 'P', '(:c Prop)'), local(2, 'x', '(:c Nat)'),
++            local(3, 'h', '(:forall i :explicit (:c Nat) (:forall j :explicit (:c Nat) (:app (:fv FV1) (:arg :explicit 0 1) (:arg :explicit 1 0))))')]}
++
++
++@pytest.mark.parametrize('a,b,expected', [(numeral(2),numeral(3),('2','3')),
++    (numeral(3),numeral(2),('3','2')), ('(:fv FV2)','(:fv FV2)',('2','2'))])
++def test_ordered_substitution_precedes_enumeration(a, b, expected):
++    actions, report = construct(goal(a,b))
++    assert actions[0].match_class == 'exact-structural'
++    assert tuple(str(t.identity) for t in actions[0].arguments) == expected
++    assert report['generated'] <= 16
++
++
++def test_alpha_renaming_irrelevant_local_and_wrong_types():
++    state = goal(numeral(2),numeral(3))
++    state['vars'].insert(0, local(9,'irrelevant','(:forall z :explicit (:c Nat) (:c True))'))
++    state['vars'][-1]['userName']='renamed h'
++    actions,_=construct(state)
++    assert actions[0].code == 'simpa using «renamed h» (2) (3)'
++    state['vars'][-1]['type']['modelSexp']=state['vars'][-1]['type']['modelSexp'].replace('(:c Nat)','(:c Real)')
++    assert construct(state)[0] == []
++
++
++def test_reserved_application_executes_before_competing_neural_actions():
++    state=goal(numeral(2),numeral(3)); application=construct(state)[0][0]
++    normal=SimpleNamespace(code='fail', tactic='fail',log_probability=0.,to_dict=lambda:{'code':'fail'})
++    class Policy:
++        def predict(self, payload, **kw):
++            return SimpleNamespace(candidates=[normal], rejected=[], reserved=[application], application_summary={})
++    class Session:
++        timeout=1
++        async def start_declaration(self, header): return SimpleNamespace(state_id='root',goals=[state],closed=False)
++        async def step(self, parent, code):
++            assert code == application.code
++            return SimpleNamespace(state_id='closed',goals=[],closed=True)
++    class Verifier:
++        async def verify(self, header, path, **kw): return {'status':'passed'}
++    report=asyncio.run(search_gnn(Policy(),Session(),'theorem Probe : True',Verifier(),
++        budget=GnnSearchBudget(tactic_trials=1,model_calls=1)))
++    assert report['proof_verified'] and report['tactic_trials']==1
++    assert report['trials'][0]['construction']['origin']=='constructed-local-applications-v1'
++
++
++def test_functional_equation_constructs_from_retained_observation_without_proof_input():
++    import json
++    from pathlib import Path
++    observation=json.loads((Path(__file__).parent/'fixtures/functional-equation-observation.json').read_text())
++    actions, summary=construct(observation)
++    assert actions[0].code == 'simpa using «atp_h1» (0) (0)'
++    assert summary['eligible'] >= 1
++
++
++def test_local_extension_limit_does_not_abort_base_neural_proposals(monkeypatch):
++    from maths_ai.accepted_gnn.constructed_policy import LocalApplicationPolicy,ConstructedPolicy
++    prediction=SimpleNamespace(candidates=[],rejected=[])
++    monkeypatch.setattr(ConstructedPolicy,'predict',lambda *a,**kw:prediction)
++    policy=object.__new__(LocalApplicationPolicy)
++    result=policy.predict({'target':{'modelSexp':'x'*32769},'vars':[]})
++    assert result.reserved==[] and result.application_summary['exclusions']
+diff --git a/maths_ai/formal/frozen_backend.py b/maths_ai/formal/frozen_backend.py
+index 1ff7079..060d2c8 100644
+--- a/maths_ai/formal/frozen_backend.py
++++ b/maths_ai/formal/frozen_backend.py
+@@ -3,6 +3,7 @@
+ from .backends import AttemptOutcome, BackendFailure, MctsFormalBackend, VerifyOutcome
+ from .admission import AdmissionRejected
+ PROFILE = "frozen-best-first"
++LOCAL_PROFILE = 'constructed-local-applications-v1'
+ CONSTRUCTED_PROFILE = "constructed-best-first-v1"
+ 
+ 
+@@ -11,7 +12,7 @@ class FrozenFormalBackend(MctsFormalBackend):
+     supports_universes = False
+ 
+     def validate_deployment(self, deployment, profile):
+-        if profile.name not in {PROFILE, CONSTRUCTED_PROFILE} or set(profile.backend_settings) - {"model_calls", "max_nodes", "max_depth", "top_k"}:
++        if profile.name not in {PROFILE, CONSTRUCTED_PROFILE, LOCAL_PROFILE} or set(profile.backend_settings) - {"model_calls", "max_nodes", "max_depth", "top_k"}:
+             raise ValueError("frozen runtime requires an explicit supported construction profile")
+         for key, value in profile.backend_settings.items():
+             if type(value) is not int or value < 1:
+diff --git a/maths_ai/formal/frozen_runtime.py b/maths_ai/formal/frozen_runtime.py
+index 186c23c..1e0ca53 100644
+--- a/maths_ai/formal/frozen_runtime.py
++++ b/maths_ai/formal/frozen_runtime.py
+@@ -12,7 +12,7 @@ import time
+ 
+ from maths_ai.accepted_gnn.best_first import GnnSearchBudget, search_gnn
+ from maths_ai.accepted_gnn.flat_policy import LiveJointPolicy
+-from maths_ai.accepted_gnn.constructed_policy import ConstructedPolicy
++from maths_ai.accepted_gnn.constructed_policy import ConstructedPolicy, LocalApplicationPolicy
+ from maths_ai.accepted_gnn.constructed_actions import VERSION as CONSTRUCTED_PROFILE
+ from maths_ai.gnn_inference.atp_lean_gnn.native_session import (
+     LiveLeanSession, LiveStateError, environment_binding, lean_environment,
+@@ -83,7 +83,7 @@ class FrozenRuntime:
+         library = without_repl(environment_components(self.paths["source_root"], lean, self.imports))
+         root = Path(__file__).resolve().parents[1]
+         modules = [root / "accepted_gnn" / (name + ".py") for name in
+-                   ("flat_policy", "flat_actions", "best_first", "live_state", "constructed_actions", "constructed_policy")]
++                   ("flat_policy", "flat_actions", "best_first", "live_state", "constructed_actions", "constructed_policy", "local_applications")]
+         modules += [root / "formal" / (name + ".py") for name in
+                     ("frozen_runtime", "frozen_backend", "source_units", "source_elaboration", "admission")]
+         modules += [root / "gnn_inference/atp_lean_gnn" / (name + ".py") for name in
+@@ -161,9 +161,10 @@ class FrozenRuntime:
+     async def prove(self, payload):
+         self.check_environment()
+         action_profile = payload.get("action_profile", PROFILE)
+-        if action_profile not in {PROFILE, CONSTRUCTED_PROFILE}:
++        if action_profile not in {PROFILE, CONSTRUCTED_PROFILE, 'constructed-local-applications-v1'}:
+             raise ValueError("unsupported action construction profile")
+         policy = self.policy if action_profile == PROFILE else ConstructedPolicy(self.policy.system)
++        if action_profile == 'constructed-local-applications-v1': policy = LocalApplicationPolicy(self.policy.system)
+         manifest = payload["manifest"]
+         target, actions = self.target(manifest)
+         allowance = TacticAllowance(payload["max_steps"])
+@@ -211,7 +212,7 @@ class FrozenRuntime:
+                        "runtime_error": "crash", "model_call_budget": "simulation-budget",
+                        "depth_budget": "node-budget", "frontier_exhausted": "frontier-exhausted"}[report["status"]]
+         result = {"termination": termination, "certified": solved, "steps_used": allowance.issued,
+-                  "details": {"profile": PROFILE, "report": report}}
++                  "details": {"profile": action_profile, "report": report}}
+         if solved:
+             trace = proof_trace(report)
+             if actions:
+diff --git a/maths_ai/formal/tests/test_constructed_native.py b/maths_ai/formal/tests/test_constructed_native.py
+index 05a9427..36c75af 100644
+--- a/maths_ai/formal/tests/test_constructed_native.py
++++ b/maths_ai/formal/tests/test_constructed_native.py
+@@ -30,3 +30,18 @@ def test_constructed_profile_never_certifies_false(native):
+     result = wait(client, "native/fr-1")
+     assert result["disposition"] != "proved-pending-replay", result
+     assert result["result"].get("certificate") is None
++
++
++@pytest.mark.parametrize('native', ['constructed-local-applications-v1'], indirect=True)
++def test_automatic_functional_child_and_independent_replay(native):
++    import os
++    if 'Mathlib' not in os.environ.get('MATHS_AI_FROZEN_IMPORTS','Init').split(','):
++        pytest.skip('pinned Mathlib imports required')
++    client, env, _ = native
++    goal='∀ (f : Real → Real), (∀ x y : Real, f (x ^ 2 + y) = (f x) ^ 2 + f y) → f 0 = 0'
++    response=client.post('/formal-search/start',json=request(env,input={
++        'kind':'goal','goal_text':goal,'hypotheses':[],'universe_levels':[]}))
++    assert response.status_code == 202,response.text
++    result=wait(client,'native/fr-1')
++    assert result['disposition']=='proved-pending-replay',result
++    assert replay(client,result).json()['status']=='verified'

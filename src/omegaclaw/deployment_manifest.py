@@ -113,6 +113,11 @@ def load_manifest(path, *, root, require_build_inputs=False):
     receipts = json.loads(checked_file(root, value['provider']['replay_manifest']).read_text())
     if receipts['patch_sha256'] != value['provider']['replay_patch']['sha256']:
         raise ValueError('provider replay patch differs from its source manifest')
+    for extension in value['provider'].get('extensions', []):
+        patch = checked_file(root, extension['patch'])
+        metadata = json.loads(checked_file(root, extension['manifest']).read_text())
+        if metadata.get('format') != 'persistent-atp-provider-extension-v1' or metadata.get('patch_sha256') != sha256(patch):
+            raise ValueError('provider extension differs from its source manifest')
     if require_build_inputs and any(image is None for image in value["images"].values()):
         raise ValueError("base image digests are unresolved; native/application image promotion is blocked")
     return value

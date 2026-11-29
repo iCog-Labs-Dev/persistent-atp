@@ -1,27 +1,59 @@
 {
   "format": "maths-ai-formal-deployments-v1",
-  "default": {"deployment_id": "constructed", "profile": "constructed-best-first-v1"},
+  "default": {
+    "deployment_id": "constructed",
+    "profile": "constructed-best-first-v1"
+  },
   "deployments": {
     "constructed": {
       "backend": "accepted-gnn",
       "environment_id": "mathlib-4.10-rc1-constructed-v1",
-      "inputs": ["goal", "source"],
+      "inputs": [
+        "goal",
+        "source"
+      ],
       "profiles": {
         "constructed-best-first-v1": {
           "max_steps": 144,
           "wall_clock_ms": 60000,
           "default_wall_clock_ms": 30000,
-          "backend_settings": {"model_calls": 24, "max_nodes": 96, "max_depth": 24, "top_k": 8}
+          "backend_settings": {
+            "model_calls": 24,
+            "max_nodes": 96,
+            "max_depth": 24,
+            "top_k": 8
+          }
         },
         "frozen-best-first": {
           "max_steps": 144,
           "wall_clock_ms": 60000,
           "default_wall_clock_ms": 30000,
-          "backend_settings": {"model_calls": 24, "max_nodes": 96, "max_depth": 24, "top_k": 8}
+          "backend_settings": {
+            "model_calls": 24,
+            "max_nodes": 96,
+            "max_depth": 24,
+            "top_k": 8
+          }
+        },
+        "constructed-local-applications-v1": {
+          "max_steps": 144,
+          "wall_clock_ms": 60000,
+          "default_wall_clock_ms": 30000,
+          "backend_settings": {
+            "model_calls": 24,
+            "max_nodes": 96,
+            "max_depth": 24,
+            "top_k": 8
+          }
         }
       },
-      "verification": {"max_steps": 128, "wall_clock_ms": 30000},
-      "model": {"bundle_sha256": "ebc7620282838e7a0d26250ddbf159ec02c859700c17217d9a43db3ef4145107"}
+      "verification": {
+        "max_steps": 128,
+        "wall_clock_ms": 30000
+      },
+      "model": {
+        "bundle_sha256": "ebc7620282838e7a0d26250ddbf159ec02c859700c17217d9a43db3ef4145107"
+      }
     }
   }
 }

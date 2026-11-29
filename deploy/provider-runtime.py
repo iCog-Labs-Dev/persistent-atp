@@ -118,7 +118,7 @@ def main():
             'MATHS_AI_FROZEN_SOURCE_ROOT': '/opt/atp/native/mathlib',
             'MATHS_AI_FROZEN_PANTOGRAPH': '/opt/atp/native/pantograph',
             'MATHS_AI_FROZEN_IMPORTS': 'Init,Mathlib', 'MATHS_AI_CONSTRUCTION_REQUIRED': '1'}
-        scopes = ['maths_ai/accepted_gnn/tests/test_constructed_actions.py',
+        scopes = ['maths_ai/accepted_gnn/tests/test_local_applications.py', 'maths_ai/accepted_gnn/tests/test_constructed_actions.py',
             'maths_ai/formal/tests/test_constructed_native.py', 'maths_ai/formal/tests/test_frozen_native.py',
             'maths_ai/formal/tests/test_replay_receipts.py']
         command = [sys.executable, '/opt/atp/required-tests.py']

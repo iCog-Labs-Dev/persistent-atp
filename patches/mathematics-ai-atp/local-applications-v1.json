@@ -1,0 +1,22 @@
+{
+  "format": "persistent-atp-provider-extension-v1",
+  "profile": "constructed-local-applications-v1",
+  "patch_sha256": "8883ae61c3ca9316ce9742c502d5c931acc037d0a25095e1462323726afedae2",
+  "base_files": {
+    "maths_ai/accepted_gnn/best_first.py": "0855eb528993159eafe14a4b9555006faa1bb86200bc4c0b1f2dad2a7c0afdaa",
+    "maths_ai/accepted_gnn/constructed_policy.py": "2395bf1762c3e7d7f963e6bce9ac6714d08941c01842fa8aca552a7048001dac",
+    "maths_ai/formal/frozen_backend.py": "5a32af2a8ffb85b3c4e2b68cc31f249ca61094bdf7246c3e6f2c892ee2fd2283",
+    "maths_ai/formal/frozen_runtime.py": "0545f5e03312fc21ec4ffe0ad5c5b6cb4bcd147897c22cf1d0bad9f36da62ac9",
+    "maths_ai/formal/tests/test_constructed_native.py": "bd6037e0f14eddd7b48247668c1d8479d481b5b692a93a9de1395d635c059a27"
+  },
+  "files": {
+    "maths_ai/accepted_gnn/best_first.py": "68dfb30c58ce3fdca093d391063dcfbc681f470821466ddfef97743d8399a5dc",
+    "maths_ai/accepted_gnn/constructed_policy.py": "48ca39dd2855fd928b4526e565fe2890809bea813bff4bbf651af55255e4e320",
+    "maths_ai/accepted_gnn/local_applications.py": "46cce8479aff75679028c54789d1ef070e5528dfb8b3c3f14735a2cfd704c49b",
+    "maths_ai/accepted_gnn/tests/fixtures/functional-equation-observation.json": "ed9991f9edcf6a07391c9848ad448cb4347ae35fbede91e7e5f3b4d30ebd967a",
+    "maths_ai/accepted_gnn/tests/test_local_applications.py": "cb9405bcc50798f70a4edbc8e495bd90457d0cfd2d2c8d64280981fd51f4ea18",
+    "maths_ai/formal/frozen_backend.py": "057abedb7a664313a6b25b51372f75a62be0362b2081cbe376fb5e6c35faa8fd",
+    "maths_ai/formal/frozen_runtime.py": "7029def86b612fabf58820f988f4e7837bac3e3802b6ee9843a78d4b118410c7",
+    "maths_ai/formal/tests/test_constructed_native.py": "a584305d131baa9c8bca05d1550d09cb3885455c77eff79877f9df32f2dabecf"
+  }
+}

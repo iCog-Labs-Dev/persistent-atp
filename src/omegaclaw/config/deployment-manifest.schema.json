@@ -161,6 +161,25 @@
         },
         "replay_manifest": {
           "$ref": "#/$defs/file"
+        },
+        "extensions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "patch",
+              "manifest"
+            ],
+            "properties": {
+              "patch": {
+                "$ref": "#/$defs/file"
+              },
+              "manifest": {
+                "$ref": "#/$defs/file"
+              }
+            }
+          }
         }
       }
     },

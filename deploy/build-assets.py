@@ -104,6 +104,15 @@ def main():
         for name, expected in receipts['files'].items():
             if hashlib.sha256((provider / name).read_bytes()).hexdigest() != expected:
                 raise ValueError('replay extension source mismatch: ' + name)
+        for extension in manifest['provider'].get('extensions', []):
+            metadata = json.loads((ROOT / extension['manifest']['path']).read_text())
+            for name, expected in metadata['base_files'].items():
+                if hashlib.sha256((provider / name).read_bytes()).hexdigest() != expected:
+                    raise ValueError('provider extension base mismatch: ' + name)
+            run('git', 'apply', str(ROOT / extension['patch']['path']), cwd=provider)
+            for name, expected in metadata['files'].items():
+                if hashlib.sha256((provider / name).read_bytes()).hexdigest() != expected:
+                    raise ValueError('provider extension source mismatch: ' + name)
         run('uv', 'sync', '--locked', '--extra', 'cpu', '--project', str(provider), '--python', sys.executable)
 
 
