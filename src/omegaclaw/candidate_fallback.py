@@ -16,6 +16,8 @@ def transition(evidence):
     """Pure transition table shared with offline reconstruction."""
     phase=evidence['phase'];outcome=evidence['outcome']
     if evidence.get('settled') is not True:return 'hold','DELIVERY_REQUIRES_RECONCILIATION'
+    if evidence.get('task_stop') in {'TASK_CANCELLED', 'TASK_DEADLINE_REACHED'}:
+        return 'stop', evidence['task_stop']
     if phase=='formalize':
         if outcome.get('formalization_ready') is True:return 'verify','EXACT_ALIGNMENT_ACCEPTED'
         report=evidence.get('intake_report') or {}
@@ -59,20 +61,22 @@ def eligibility(service,state):
     return rows
 
 
-def record_decision(workflow,task,phase,outcome):
+def record_decision(workflow,task,phase,outcome, *, task_stop=None):
     service=workflow.service
     with service.lock:
         state=workflow.validate_history(task);name=step_name(state,phase);row=workflow.ledger.step(task,name)
         if not row or row['status']!='settled':raise BoundedBlocked('candidate decision requires settled original child')
         e={'phase':phase,'settled':True,'child':row['child'],'request':json.loads(row['request_body']),
             'body_hash':row['body_hash'],'outcome':deepcopy(outcome)}
+        if task_stop is not None:
+            e['task_stop'] = task_stop
         if phase=='formalize':
             ref=outcome.get('report_artifact')
             if ref:
                 raw=service.artifacts.get(ref)
                 if 'sha256:'+hashlib.sha256(raw).hexdigest()!=ref:raise BoundedBlocked('candidate review artifact changed')
                 e['intake_report']=json.loads(raw);e['intake_report_artifact']=ref;e['intake_report_hex']=raw.hex()
-        else:
+        elif not (task_stop and not outcome.get('run_id')):
             formal=service.jobs.formal_state(row['child']);binding=formal.get('binding')
             if not binding or binding.get('request',{}).get('claim_id')!=state['candidate_claim_id']:
                 raise BoundedBlocked('candidate search binding conflict')
@@ -140,8 +144,9 @@ def tick(workflow,task,policy,stopped,cancelled):
                 expected_revision=s['last_revision'],replay_budget=replay,cancelled=stopped))
     else:raise BoundedBlocked('unsupported versioned candidate phase')
     if stopped():
-        workflow._checkpoint(task,**{'formalization_result' if phase=='formalize' else 'candidate_result':outcome})
-        return workflow._finish(task,'TASK_CANCELLED' if cancelled() else 'TASK_DEADLINE_REACHED')
+        reason = 'TASK_CANCELLED' if cancelled() else 'TASK_DEADLINE_REACHED'
+        record_decision(workflow, task, phase, outcome, task_stop=reason)
+        return workflow._finish(task, reason)
     record_decision(workflow,task,phase,outcome)
     return None
 

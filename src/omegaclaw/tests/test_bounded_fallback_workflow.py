@@ -58,12 +58,44 @@ def test_a_fails_then_b_replayed_and_used_with_one_research_generation(bounded_c
     _,offline=exported_service(service.artifacts.get(exported['export_artifact']))
     assert not hasattr(offline,'formal')
     assert validate_v2_report(offline,audit)==accounting
+    if first == 'unresolved':
+        for remaining in ([], audit['candidate_chain'][0]['decisions'][:1]):
+            altered = deepcopy(audit)
+            altered['candidate_chain'][0]['decisions'] = remaining
+            with pytest.raises(ValueError, match='settled candidate phases'):
+                validate_v2_report(offline, altered)
     for mutate in [lambda x:x.update(research_generations=2),
             lambda x:x['candidate_chain'][0].update(ordinal=2),
             lambda x:x['candidate_chain'][0]['decisions'][0].update(decision='stop'),
             lambda x:x['steps'][0].update(search_used=0)]:
         altered=deepcopy(audit);mutate(altered)
         with pytest.raises(ValueError):validate_v2_report(service,altered)
+
+
+@pytest.mark.parametrize('settled_phase', ['formalize', 'verify'])
+def test_stop_after_settlement_keeps_the_last_phase_decision(bounded_case, monkeypatch, settled_phase):
+    service, _, _, _, _ = bounded_case
+    configure(bounded_case, monkeypatch)
+    workflow = service.bounded
+    original_execute = workflow._execute
+    original_run = workflow.run
+    stopped = False
+
+    def stop_after(task, phase, *args, **kwargs):
+        nonlocal stopped
+        outcome = original_execute(task, phase, *args, **kwargs)
+        if phase == settled_phase:
+            stopped = True
+        return outcome
+
+    monkeypatch.setattr(workflow, '_execute', stop_after)
+    monkeypatch.setattr(workflow, 'run', lambda *a, **kw: original_run(*a, **kw, cancelled=lambda: stopped))
+    outcome = run(bounded_case)
+    assert outcome['reason'] == 'TASK_CANCELLED' and outcome['candidate_attempts'] == 1
+    audit = json.loads(service.artifacts.get(outcome['bounded_audit_artifact']))
+    final = audit['candidate_chain'][0]['decisions'][-1]
+    assert (final['phase'], final['decision'], final['outcome_class']) == (settled_phase, 'stop', 'TASK_CANCELLED')
+    validate_v2_report(service, audit)
 
 
 @pytest.mark.parametrize('status',['rejected','inconclusive'])

@@ -61,13 +61,17 @@ def validate_v2_report(service,report):
                     or any(receipt.get(k)!=req.get(k) for k in ('run_id','certificate_hash','source_artifact_hash','input_artifact_hash','environment_hash'))):
                 raise ValueError('phase replay request identity differs')
         elif row['replay_used']!=0:raise ValueError('unstarted replay cannot carry incurred cost')
+    last_dispatch_index = -1
+    dispatch_index = {row['step']: index for index, row in enumerate(steps)}
     for ordinal,entry in enumerate(chain,1):
         selection=entry['selection'];identity=selection['id']
         if (type(entry['ordinal']) is not int or type(selection['ordinal']) is not int
                 or entry['ordinal']!=ordinal or selection['ordinal']!=ordinal or identity in seen
                 or not research or not isinstance(selection.get('response_digest'),str)):
             raise ValueError('candidate ordinal or source response binding differs')
-        if prior is not None and prior!='fallback':raise ValueError('selection followed a decision that forbids fallback')
+        if ordinal > 1 and prior != 'fallback':
+            raise ValueError('candidate selection requires a fallback decision from its immediate predecessor')
+        prior = None
         if response is None:response=selection['response_digest']
         if response!=selection['response_digest']:raise ValueError('candidate fallback changed research response')
         node=_node(service,identity,'SpeculativeHypothesis')
@@ -106,18 +110,34 @@ def validate_v2_report(service,report):
             if reason is None and row['id'] not in seen:eligible.append(row['id'])
         if not eligible or eligible[0]!=identity:raise ValueError('candidate order selection rule violated')
         seen.add(identity);decisions=entry['decisions'];phases=[]
+        settled_phases = [row['step'].split(':')[0] for row in steps
+                          if row['step'] in {f'formalize:{ordinal}', f'verify:{ordinal}'}
+                          and row['status'] == 'settled']
+        if [decision['phase'] for decision in decisions] != settled_phases:
+            raise ValueError('settled candidate phases must match their recorded decisions')
         for decision in decisions:
             e=decision['evidence'];phase=decision['phase'];name=f'{phase}:{ordinal}';step=by_name.get(name)
             if phase not in {'formalize','verify'} or phase in phases or not step or step['status']!='settled':
                 raise ValueError('candidate decision phase or settlement differs')
+            if dispatch_index[name] <= last_dispatch_index:
+                raise ValueError('candidate dispatches do not follow ordinal and phase order')
+            last_dispatch_index = dispatch_index[name]
             phases.append(phase)
             if (e.get('child')!=step['child'] or e.get('request')!=step['request'] or e.get('body_hash')!=step['body_hash']
                     or e.get('outcome')!=step.get('outcome') or e.get('phase')!=phase):raise ValueError('candidate outcome differs from reserved child')
+            stop_reason = e.get('task_stop')
+            if e.get('settled') is not True:
+                raise ValueError('candidate decision lacks settled phase evidence')
+            if stop_reason is not None and (stop_reason not in {'TASK_CANCELLED', 'TASK_DEADLINE_REACHED'}
+                    or stop_reason != report['reason'] or ordinal != len(chain) or decision is not decisions[-1]):
+                raise ValueError('candidate stop differs from terminal task outcome')
             if phase=='formalize':
                 if e['request']['arguments'].get('hypothesis')!=identity:raise ValueError('formalization belongs to another candidate')
-                if e['outcome'].get('formalization_ready') is not True and 'intake_report' not in e:
+                if e['outcome'].get('formalization_ready') is not True and 'intake_report' not in e and not stop_reason:
                     raise ValueError('candidate refusal has no committed review or clarification')
                 if 'intake_report' in e:
+                    if e['outcome'].get('report_artifact') != e['intake_report_artifact']:
+                        raise ValueError('candidate review differs from its settled phase')
                     raw=bytes.fromhex(e['intake_report_hex'])
                     if ('sha256:'+hashlib.sha256(raw).hexdigest()!=e['intake_report_artifact'] or json.loads(raw)!=e['intake_report']):
                         raise ValueError('formalization review bytes differ')
@@ -125,7 +145,15 @@ def validate_v2_report(service,report):
                     claim=e['outcome'].get('claim_id')
                     if e['outcome'].get('error_code')=='FORMALIZATION_NEEDS_CLARIFICATION' and (e['intake_report'].get('claim_id')!=claim or e['intake_report'].get('operation_id')!=step['child']):
                         raise ValueError('candidate clarification belongs to another operation')
-            else:
+            elif not (stop_reason and not e['outcome'].get('run_id')):
+                formalization = by_name.get(f'formalize:{ordinal}') or {}
+                if e['request']['arguments'].get('claim') != (formalization.get('outcome') or {}).get('claim_id'):
+                    raise ValueError('candidate search differs from the formalized claim')
+                execution = step.get('execution_evidence') or {}
+                if any(e.get(key) != execution.get(source) for key, source in (
+                        ('replay_receipt', 'receipt'), ('replay_request', 'replay_request'),
+                        ('replay_operation', 'replay_operation'))):
+                    raise ValueError('decision replay evidence differs from settled execution')
                 run=_node(service,e['outcome']['run_id'],'FormalRun')
                 binding=json.loads(_artifact(service,run.fields['provider_binding_artifact']))
                 if binding!=e.get('provider_binding') or binding['request']['claim_id']!=e['request']['arguments']['claim']:
@@ -133,6 +161,11 @@ def validate_v2_report(service,report):
                 snapshot=binding['snapshot'];result=snapshot.get('result') or {}
                 if result.get('disposition') not in {'stagnated','budget-exhausted','proved-pending-replay','counterexample','cancelled','invalid-request'}:
                     raise ValueError('candidate search is nonterminal')
+                disposition = e['outcome'].get('mathematical_disposition')
+                if disposition != result['disposition'] and not (
+                        disposition == 'lean-verified' and result['disposition'] == 'proved-pending-replay'
+                        and (execution.get('receipt') or {}).get('status') == 'verified'):
+                    raise ValueError('candidate disposition differs from its native result')
                 if e['outcome'].get('budget')!=snapshot.get('budget'):raise ValueError('search cost report differs')
                 cost=snapshot['budget'];used=cost.get('consumed_steps') if cost.get('consumed_steps_exact') is True else step['search_cap']
                 if step['search_used']!=used:raise ValueError('candidate search charged cost changed')
