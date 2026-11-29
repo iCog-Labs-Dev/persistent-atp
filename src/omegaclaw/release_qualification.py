@@ -51,11 +51,33 @@ def require_live(record):
     refinement = record.get('refinement') or {}
     evidence = refinement.get('refinement') or {}
     replay = record.get('replay') or {}
+    final, status = refinement.get('final') or {}, refinement.get('status') or {}
+    candidate, parent = evidence.get('candidate') or {}, evidence.get('parent') or {}
     if (refinement.get('passed') is not True or evidence.get('mathematical_outcome') != 'verified-refinement'
+            or evidence.get('formal_verified') is not True
+            or final.get('formal_verified') is not True or status.get('formal_verified') is not True
+            or final.get('execution_settled') is not True
+            or not final.get('proof_id') or final.get('cycles_used') != 2 or final.get('research_used') != 1
+            or type(final.get('revision')) is not int or final['revision'] <= 0
+            or final['revision'] != status.get('revision') or final.get('event_hash') != status.get('journal_hash')
+            or not re.fullmatch(r'sha256:[0-9a-f]{64}', final.get('event_hash') or '')
+            or parent.get('claim_id') != final['proof_id'] + '/c-1'
+            or not candidate.get('certificate_id') or not parent.get('certificate_id')
+            or candidate['certificate_id'] == parent['certificate_id']
+            or not re.fullmatch(r'sha256:[0-9a-f]{64}', evidence.get('usage_audit_artifact') or '')
+            or evidence['usage_audit_artifact'] != (final.get('cycle') or {}).get('lemma_use_audit_artifact')
             or evidence.get('execution_settled') is not True or not evidence.get('research_receipt')
-            or replay.get('passed') is not True or replay.get('provider_replays') != 1
+            or replay.get('passed') is not True or replay.get('formal_verified') is not True
+            or type(replay.get('provider_replays')) is not int or replay['provider_replays'] != 1
+            or not replay.get('original_run_id') or not replay.get('original_replay_id')
             or replay.get('automatic_replacement_replay') is not False or replay.get('execution_settled') is not True):
         raise ValueError('release lacks executed live refinement or original-receipt recovery checks')
+    classification = refinement.get('classification')
+    if classification is not None and (classification.get('formal_verified') is not True
+            or classification.get('mathematical_outcome') != 'verified-refinement'
+            or classification.get('live_refinement_verified') is not True
+            or classification.get('execution_settled') is not True):
+        raise ValueError('release refinement classification contradicts verification evidence')
     for target in ('receiver', 'provider'):
         restart = record.get(target) or {}
         if (restart.get('passed') is not True or restart.get('target') != target

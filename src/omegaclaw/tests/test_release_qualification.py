@@ -38,9 +38,19 @@ def reports():
     release['release_evidence'] = {'source': baseline['source'], 'live_status': {'execution_status': 'passed'}, 'image_sources': deepcopy(images)}
     release['release_evidence']['native_execution'] = deepcopy(baseline['native_execution'])
     release['release_evidence']['live_checks'] = {
-        'refinement': {'passed': True, 'refinement': {'mathematical_outcome': 'verified-refinement',
-            'execution_settled': True, 'research_receipt': {'raw_hash': 'captured'}}},
-        'replay': {'passed': True, 'provider_replays': 1, 'automatic_replacement_replay': False, 'execution_settled': True},
+        'refinement': {'passed': True,
+            'final': {'proof_id': 'p', 'formal_verified': True, 'execution_settled': True,
+                'cycles_used': 2, 'research_used': 1, 'revision': 10, 'event_hash': 'sha256:' + '1' * 64,
+                'cycle': {'lemma_use_audit_artifact': 'sha256:' + '2' * 64}},
+            'status': {'formal_verified': True, 'revision': 10, 'journal_hash': 'sha256:' + '1' * 64},
+            'refinement': {'mathematical_outcome': 'verified-refinement', 'formal_verified': True,
+                'candidate': {'claim_id': 'p/c-2', 'certificate_id': 'p/cert-candidate'},
+                'parent': {'claim_id': 'p/c-1', 'certificate_id': 'p/cert-parent'},
+                'usage_audit_artifact': 'sha256:' + '2' * 64,
+                'execution_settled': True, 'research_receipt': {'raw_hash': 'captured'}}},
+        'replay': {'passed': True, 'formal_verified': True, 'provider_replays': 1,
+            'original_run_id': 'recovery/fr-1', 'original_replay_id': 'sha256:' + '3' * 64,
+            'automatic_replacement_replay': False, 'execution_settled': True},
         **{target: {'passed': True, 'target': target, **{key: True for key in ('identity_preserved',
             'no_replacement_attempt', 'budget_preserved', 'task_identity_preserved', 'original_operation_refs_preserved')}}
             for target in ('receiver', 'provider')}}
@@ -158,4 +168,34 @@ def test_summary_labels_cannot_replace_required_execution_evidence(change):
     elif change == 'no-live-checks': release['release_evidence'].pop('live_checks')
     elif change == 'no-recovery': release['release_evidence']['live_checks']['replay']['provider_replays'] = 2
     else: release['release_evidence']['live_checks']['refinement']['refinement'].pop('research_receipt')
+    with pytest.raises(ValueError): qualify(*values)
+
+
+@pytest.mark.parametrize('path', [
+    ('refinement', 'refinement', 'formal_verified'), ('refinement', 'final', 'formal_verified'),
+    ('refinement', 'status', 'formal_verified'), ('replay', 'formal_verified'),
+])
+@pytest.mark.parametrize('value', [False, None, 'true', 1, 'missing'])
+def test_release_requires_explicit_verified_flags_at_every_layer(path, value):
+    values = reports()
+    node = values[3]['release_evidence']['live_checks']
+    for key in path[:-1]: node = node[key]
+    if value == 'missing': node.pop(path[-1])
+    else: node[path[-1]] = value
+    with pytest.raises(ValueError): qualify(*values)
+
+
+@pytest.mark.parametrize('change', ['both-unverified', 'same-certificate', 'missing-audit', 'different-audit',
+    'status-head', 'false-classification', 'replay-boolean-count'])
+def test_success_labels_cannot_override_contradictory_live_support(change):
+    values = reports(); live = values[3]['release_evidence']['live_checks']
+    report = live['refinement']; evidence = report['refinement']
+    if change == 'both-unverified':
+        evidence['formal_verified'] = live['replay']['formal_verified'] = False
+    elif change == 'same-certificate': evidence['candidate']['certificate_id'] = evidence['parent']['certificate_id']
+    elif change == 'missing-audit': evidence.pop('usage_audit_artifact')
+    elif change == 'different-audit': report['final']['cycle']['lemma_use_audit_artifact'] = 'sha256:' + '4' * 64
+    elif change == 'status-head': report['status']['revision'] += 1
+    elif change == 'false-classification': report['classification'] = {'formal_verified': False}
+    else: live['replay']['provider_replays'] = True
     with pytest.raises(ValueError): qualify(*values)
