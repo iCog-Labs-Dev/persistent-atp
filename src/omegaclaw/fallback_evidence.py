@@ -254,4 +254,8 @@ def _validate_audit_account(service, report, parent_step):
             or any(key not in account or type(account[key]) is not type(receipt[key])
                    or account[key] != receipt[key] for key in (*timing, 'charged_ms', 'request_hash'))):
         raise ValueError('parent audit account differs from its attached executor receipt')
+    if receipt['verdict'] == 'timeout' and (
+            parent.get('reason') != 'PARENT_USE_AUDIT_TIMEOUT'
+            or report['reason'] not in {'PARENT_USE_AUDIT_TIMEOUT', 'TASK_CANCELLED', 'TASK_DEADLINE_REACHED'}):
+        raise ValueError('parent use outcome contradicts its timeout receipt')
     return account

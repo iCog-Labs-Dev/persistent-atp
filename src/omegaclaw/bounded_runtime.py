@@ -12,7 +12,7 @@ from persistent_atp_client.models import refinement_policy_from_dict
 from .bounded_ledger import BoundedLedger,BoundedBlocked
 from .candidates import formalization_spec
 from .contracts import ContractError
-from .formal_runtime import LemmaUsageRejected
+from .formal_runtime import LemmaUsageInconclusive, LemmaUsageRejected
 from .reuse_environment import binding as environment_binding
 from .research_receipts import (
     REJECTION_CODE, SETTLEMENT_CODES, ResearchResponseRejected, received_text, local_research_outcome, bounded_evidence,
@@ -137,7 +137,7 @@ class BoundedRefinementWorkflow:
                 with service.lock:
                     outcome=local_research_outcome(service,child)
                     if outcome.get("execution_settled") is not True: raise BoundedBlocked("original research receipt requires reconciliation")
-            except (LemmaUsageRejected, AuditNotStarted) as error:
+            except (LemmaUsageRejected, LemmaUsageInconclusive, AuditNotStarted) as error:
                 # A bound native refusal or authoritative pre-launch cancellation
                 # cannot promote the parent and needs no second replay.
                 with service.lock:

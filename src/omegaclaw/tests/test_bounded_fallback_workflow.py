@@ -325,3 +325,33 @@ def test_offline_qualification_rejects_released_account_for_executed_audit(bound
     target = service.view.node(proof + '/c-1').fields['claim_text']
     with pytest.raises(ValueError, match='released parent audit account'):
         assess_refinement_export(raw, final, policy, literal_target=target, operations=operations)
+
+
+def test_parent_audit_timeout_reports_inconclusive_use_and_settles_once(bounded_case, monkeypatch):
+    import subprocess
+    from omegaclaw import lemma_reuse
+
+    service, proof, _, _, _ = bounded_case
+    configure(bounded_case, monkeypatch)
+    calls = []
+
+    def timed_out(*args, timeout, **kwargs):
+        calls.append(timeout)
+        raise subprocess.TimeoutExpired('lean', timeout)
+
+    monkeypatch.setattr(lemma_reuse, 'audit_parent_usage', timed_out)
+    outcome = run(bounded_case)
+    assert outcome['reason'] == outcome['parent_result']['reason'] == 'PARENT_USE_AUDIT_TIMEOUT'
+    assert not outcome['formal_verified']
+    assert run(bounded_case) == outcome and len(calls) == 1
+    account = outcome['use_audit_account']
+    assert account['status'] == 'completed' and account['invocations'] == 1
+    assert account['charged_ms'] == account['receipt']['charged_ms']
+    assert account['receipt']['verdict'] == 'timeout'
+    attached = json.loads(service.artifacts.get(outcome['lemma_use_audit_artifact']))
+    assert attached['execution_receipt'] == account['receipt']
+    audit = json.loads(service.artifacts.get(outcome['bounded_audit_artifact']))
+    assert validate_v2_report(service, audit)['use_audit'] == account
+    audit['reason'] = 'VERIFIED_LEMMA_NOT_USED'
+    with pytest.raises(ValueError, match='timeout receipt'):
+        validate_v2_report(service, audit)

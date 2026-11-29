@@ -45,6 +45,14 @@ class LemmaUsageRejected(FormalV2Error):
         super().__init__(self.public_summary, code='VERIFIED_LEMMA_NOT_USED')
 
 
+class LemmaUsageInconclusive(FormalV2Error):
+    public_summary = 'The actual-use audit could not determine whether the parent used the verified lemma.'
+
+    def __init__(self, *, timed_out=False):
+        code = 'PARENT_USE_AUDIT_TIMEOUT' if timed_out else 'PARENT_USE_AUDIT_INCONCLUSIVE'
+        super().__init__(self.public_summary, code=code)
+
+
 class ContractMigrationRequired(FormalV2Error):
     public_summary = 'This operation uses an earlier formal contract; reconcile it before starting a new operation.'
 
@@ -759,13 +767,16 @@ class FormalWorkflow:
             terminal = validate_attached_audit(audit, task=task)
             if terminal['request']['binding'] != expected or terminal['request']['parent_operation'] != operation or terminal['request']['run_id'] != state['run_id']:
                 raise FormalV2Error('parent audit executor identity changed')
-            if terminal['verdict'] != 'used': raise LemmaUsageRejected()
+            if terminal['verdict'] == 'timeout':
+                raise LemmaUsageInconclusive(timed_out=True)
         if any(audit.get(key) != value for key, value in expected.items()):
             raise FormalV2Error('parent lemma usage audit binding changed')
         if (audit.get('used') is False and audit.get('exit_code') != 0
                 and 'VERIFIED_LEMMA_NOT_USED' in audit.get('diagnostics','')):
             raise LemmaUsageRejected()
         if audit.get('used') is not True:
+            if durable:
+                raise LemmaUsageInconclusive()
             raise FormalV2Error('independent parent replay did not use the selected verified lemma')
 
     def _report(self, state, lifecycle='succeeded'):

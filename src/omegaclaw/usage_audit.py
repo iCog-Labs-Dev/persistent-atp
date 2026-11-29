@@ -152,6 +152,8 @@ def validate_receipt(receipt,request):
     audit=receipt.get('audit') or {}
     if (receipt['verdict']=='used') != (audit.get('used') is True and type(audit.get('exit_code')) is int and audit['exit_code']==0):
         raise ValueError('parent use verdict contradicts native audit')
+    if receipt['verdict'] == 'timeout' and (audit.get('used') is not False or audit.get('exit_code') is not None):
+        raise ValueError('timeout receipt contains a conclusive compiler result')
     return receipt
 
 
