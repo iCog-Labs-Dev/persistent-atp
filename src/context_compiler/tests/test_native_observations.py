@@ -37,3 +37,14 @@ def test_native_coverage_tracks_budget_and_keeps_legacy_shape():
     assert observations['coverage']['included']==len(observations['examples'])
     assert compile(budget,observations).packet_digest==small.packet_digest
 
+
+def test_kind_explanations_never_turn_bounds_or_technical_errors_into_a_gap():
+    from context_compiler.obstruction import _hypothesis_for_kind
+    from shared.vocab import ObstructionKind
+    for kind in ObstructionKind:
+        text=_hypothesis_for_kind(kind)
+        assert 'rather than an exhausted search' not in text
+        assert text
+    assert 'resource bound' in _hypothesis_for_kind(ObstructionKind.RESOURCE)
+    assert 'technical' in _hypothesis_for_kind(ObstructionKind.ELABORATION)
+    assert 'conjectured' in _hypothesis_for_kind(ObstructionKind.SEARCH_POLICY)

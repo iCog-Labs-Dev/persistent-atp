@@ -15,7 +15,7 @@ from .contracts import ContractError
 from .formal_runtime import LemmaUsageRejected
 from .reuse_environment import binding as environment_binding
 from .research_receipts import (
-    REJECTION_CODE, ResearchResponseRejected, received_text, rejection_outcome, bounded_evidence,
+    REJECTION_CODE, SETTLEMENT_CODES, ResearchResponseRejected, received_text, local_research_outcome, bounded_evidence,
 )
 
 
@@ -128,7 +128,9 @@ class BoundedRefinementWorkflow:
             try:
                 with service.gate.scope(child):outcome=fn(child,state)
             except ResearchResponseRejected:
-                with service.lock:outcome=rejection_outcome(service,child)
+                with service.lock:
+                    outcome=local_research_outcome(service,child)
+                    if outcome.get("execution_settled") is not True: raise BoundedBlocked("original research receipt requires reconciliation")
             except LemmaUsageRejected as error:
                 # A complete, bound native audit is a known policy refusal.
                 # It cannot promote the parent, and needs no second replay.
@@ -144,7 +146,7 @@ class BoundedRefinementWorkflow:
                         refinement.update(phase='completed',outcome=outcome)
                         service.jobs.save_refinement(child,refinement)
             with service.lock:service.jobs.update(child,{**outcome,
-                'phase':'failed' if outcome.get('error_code')==REJECTION_CODE else 'finished','operation_id':child})
+                'phase':'failed' if outcome.get('error_code') in SETTLEMENT_CODES else 'finished','operation_id':child})
         with service.lock:
             self.validate_history(task)
             used_search,used_replay=self._cost(child,row,outcome)
@@ -168,7 +170,7 @@ class BoundedRefinementWorkflow:
                 'selection':state.get('selection'),'selection_exclusions':state.get('selection_exclusions',[]),
                 'usage':self.ledger.usage(task),'parent_result':state.get('parent_result'),
                 'steps':[{key:row[key] for key in ('step','child','body_hash','search_cap','replay_cap','search_used','replay_used','status')} for row in steps]}
-            if reason==REJECTION_CODE:report['research_rejection']=state['research_result']
+            if reason in SETTLEMENT_CODES:report['research_rejection']=state['research_result']
             ref=service.artifacts.put(canonical_json(report))
         def publish(child,_state):
             with service.lock:
@@ -207,9 +209,9 @@ class BoundedRefinementWorkflow:
             for key in ('lemma_use_audit_artifact','refinement_artifact'):
                 attempt=state.get('parent_result') or state.get('initial_result') or {}
                 if attempt.get(key):result[key]=attempt[key]
-            if reason==REJECTION_CODE:
-                result.update(lifecycle='failed',error_code=REJECTION_CODE,
-                    summary=state['research_result']['summary'],validation_errors=state['research_result']['validation_errors'],
+            if reason in SETTLEMENT_CODES:
+                result.update(lifecycle='failed',error_code=reason,
+                    summary=state['research_result']['summary'],validation_errors=state['research_result'].get('validation_errors',[]),
                     settlement_evidence=bounded_evidence(service,task))
             self.ledger.finish(task,result)
         return result
@@ -264,8 +266,8 @@ class BoundedRefinementWorkflow:
                     'lifecycle':'running','bounded_usage':self.ledger.usage(task),
                     'cycles_used':sum(self.ledger.step(task,name) is not None for name in ('initial','refine')),
                     'research_used':int(self.ledger.step(task,'research') is not None)})
-                if phase=='select' and state['research_result'].get('error_code')==REJECTION_CODE:
-                    return self._finish(task,REJECTION_CODE)
+                if phase=='select' and state['research_result'].get('error_code') in SETTLEMENT_CODES:
+                    return self._finish(task,state["research_result"]["error_code"])
                 if stopped() and not self.ledger.step(task,phase):return self._finish(task,'TASK_DEADLINE_REACHED' if not cancelled() else 'TASK_CANCELLED')
                 replay=to_dict(policy_obj.replay)
                 if phase=='initial':
@@ -289,7 +291,7 @@ class BoundedRefinementWorkflow:
                     outcome=self._execute(task,phase,'lemma-bridge',{'proof':proof,'obstruction':obstruction},0,0,
                         lambda child,s:service.research.run(proof,obstruction,child,cancelled=stopped))
                     self._checkpoint(task,phase='select',research_result=outcome)
-                    if outcome.get('error_code')==REJECTION_CODE:return self._finish(task,REJECTION_CODE)
+                    if outcome.get('error_code') in SETTLEMENT_CODES:return self._finish(task,outcome["error_code"])
                     if stopped():return self._finish(task,'TASK_CANCELLED' if cancelled() else 'TASK_DEADLINE_REACHED')
                 elif phase=='select':
                     exclusions=[];selection=None

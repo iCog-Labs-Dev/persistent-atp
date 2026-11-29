@@ -18,7 +18,7 @@ from persistent_atp_client.codecs import to_dict
 from persistent_atp_client.errors import ClientError, ReceiverProtocolError, StalePrecondition
 
 from ..specification import parse_json, validate_spec
-from .settlement import PUBLIC_FORMAT, REJECTION_CODE
+from .settlement import PUBLIC_FORMAT, REJECTION_CODE, SETTLEMENT_CODES
 
 
 READ_ONLY_KINDS = frozenset({'proof-status', 'proof-audit', 'proof-export'})
@@ -557,10 +557,10 @@ class TaskWorkflow:
         ref = snapshot.get('ref') if isinstance(snapshot, dict) else snapshot.ref.to_dict()
         request_id = snapshot.get('request_id') if isinstance(snapshot, dict) else snapshot.request_id
         proof_id = snapshot.get('proof_id') if isinstance(snapshot, dict) else snapshot.proof_id
-        if (lifecycle == 'failed' and result.get('error_code') == REJECTION_CODE
+        if (lifecycle == 'failed' and result.get('error_code') in SETTLEMENT_CODES
                 and result.get('execution_settled') is True and isinstance(evidence, dict)
                 and evidence.get('format') == PUBLIC_FORMAT and evidence.get('execution_settled') is True
-                and evidence.get('error_code') == REJECTION_CODE and evidence.get('operation_ref') == ref
+                and evidence.get('error_code') == result.get('error_code') and evidence.get('operation_ref') == ref
                 and evidence.get('request_id') == request_id and evidence.get('proof_id') == proof_id
                 and all(isinstance(evidence.get(key), str) and len(evidence[key]) == 71
                     and evidence[key].startswith('sha256:')

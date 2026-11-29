@@ -33,7 +33,7 @@ from .export import check_export, referenced_artifacts
 from .context import compile_packet, verify_packet
 from .specification import SPEC_FIELDS, parse_json, validate_spec
 from .candidates import formalization_spec
-from .research_receipts import ResearchResponseRejected, rejection_outcome, verified_local_settlement
+from .research_receipts import ResearchResponseRejected, local_research_outcome, verified_local_settlement
 
 _ID = re.compile(r"^[a-zA-Z][a-zA-Z0-9_-]{0,63}$")
 ACTOR = "omega-coordinator"
@@ -168,7 +168,7 @@ class OperationService:
                     response.update(phase='failed', transport_status='error')
         except ResearchResponseRejected:
             with self.lock:
-                response = {**rejection_outcome(self, operation_id), 'operation_id': operation_id, 'transport_status': 'error'}
+                response = {**local_research_outcome(self, operation_id), 'operation_id': operation_id, 'transport_status': 'error'}
         except (ContractError, ValueError, KeyError) as exc:
             response = {"operation_id": operation_id, "phase": "failed", "transport_status": "error", "error_code": type(exc).__name__, "summary": str(exc)[:500]}
         with self.lock:

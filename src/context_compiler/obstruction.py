@@ -932,10 +932,18 @@ def _derive_suspected(
 
 
 def _hypothesis_for_kind(kind: ObstructionKind) -> str:
-    return (
-        f"Obstruction kind {kind.value!r} points at a structural gap rather "
-        "than an exhausted search."
-    )
+    if kind is ObstructionKind.RESOURCE:
+        return "A configured resource bound stopped this attempt; this does not establish a missing mathematical lemma."
+    if kind is ObstructionKind.SEARCH_POLICY:
+        return "The current proposal or scheduling policy may be limiting progress; this is a conjectured cause, not a mathematical gap."
+    if kind in {ObstructionKind.ELABORATION, ObstructionKind.TYPECLASS, ObstructionKind.COERCION}:
+        return f"The {kind.value} classification suggests a technical obstruction; inspect its diagnostic before proposing a mathematical repair."
+    if kind is ObstructionKind.UNKNOWN:
+        return "The cause is unknown; the recorded failure does not distinguish a mathematical gap from a technical or search limitation."
+    if kind is ObstructionKind.LIKELY_FALSE:
+        return "The statement may be false; this classification is not a refutation without checkable counterexample evidence."
+    return f"The {kind.value!r} classification suggests a possible mathematical or representation gap; it remains an unverified attribution."
+
 
 
 def _derive_questions(

@@ -22,7 +22,7 @@ from alignment.llm_client import extract_json_from_text
 from .contracts import ContractError
 from .candidates import formalization_spec
 from .research_receipts import (
-    REJECTION_CODE, ResearchResponseRejected, response_receipt, received_text, rejection_outcome,
+    REJECTION_CODE, STALE_CODE, ResearchResponseRejected, response_receipt, received_text, rejection_outcome, stale_outcome,
 )
 
 __all__ = ["ResearchWorkflow"]
@@ -81,7 +81,7 @@ class ResearchWorkflow:
         messages = [message for item in validator_for('lemma-bridge-result').iter_errors(response) for message in leaves(item)]
         return list(dict.fromkeys(messages))[:8] or [str(error)[:512]]
 
-    def _context(self, proof_id: str, obstruction_id: str) -> dict[str, Any]:
+    def _context(self, proof_id: str, obstruction_id: str, *, saved_identity=None) -> dict[str, Any]:
         service = self.service
         if not obstruction_id.startswith(proof_id + "/"):
             raise ContractError("obstruction is outside the requested proof")
@@ -139,6 +139,20 @@ class ResearchWorkflow:
                     and artifact.fields.get("media_type") == "text/plain; charset=utf-8"
                     and artifact.fields.get("report_artifact") and artifact.fields.get("result_artifact")):
                 packet_records.append(artifact)
+        if saved_identity is not None:
+            packet_records = [record for record in packet_records
+                if record.fields.get('artifact_hash') == saved_identity['packet_artifact']
+                and record.fields.get('report_artifact') == saved_identity['manifest_artifact']
+                and record.fields.get('result_artifact') == saved_identity['payload_artifact']]
+        elif len(packet_records) > 1:
+            # Publication is append-only. Only a uniquely newest renderer may
+            # supply a fresh operation; an existing operation uses its exact refs.
+            ranked = [(json.loads(service.artifacts.get(record.fields['report_artifact'])).get('base_revision'), record)
+                for record in packet_records]
+            if any(type(revision) is not int for revision, _ in ranked):
+                raise ContractError('published packet has no revision identity')
+            newest = max(revision for revision, _ in ranked)
+            packet_records = [record for revision, record in ranked if revision == newest]
         if len(packet_records) != 1:
             raise ContractError("obstruction needs exactly one published compiled research packet")
 
@@ -298,6 +312,30 @@ class ResearchWorkflow:
             raise ContractError("completed research operation has no committed hypotheses")
         return None
 
+    def _original_context(self, identity):
+        """Validate the admitted packet against its own journal revision.
+
+        New authority (including a claim withdrawal) cannot invalidate the
+        original receipt's cost binding or grant its suggestions new authority.
+        """
+        from types import SimpleNamespace
+        from commit_gate.apply import apply_ops
+        from commit_gate.ops import ops_from_dicts
+        from commit_gate.state import MemoryView
+        revision=identity['revision'];proof=identity['proof_id']
+        if type(revision) is not int or revision<0:
+            raise ContractError('original research revision is invalid')
+        view=MemoryView()
+        for event in self.service.store.read_events_between(proof,0,revision):
+            apply_ops(view,ops_from_dicts(event['ops']))
+        frozen=SimpleNamespace(view=view,artifacts=self.service.artifacts,
+            store=SimpleNamespace(head=lambda requested:(revision,None)))
+        context=ResearchWorkflow(frozen,self.config,llm_factory=self._llm_factory)._context(
+            proof,identity['obstruction_id'],saved_identity=identity)
+        if any(context[key]!=value for key,value in identity.items()):
+            raise ContractError('original research context differs from its admitted revision')
+        return context
+
     def run(self, proof_id: str, obstruction_id: str, operation_id: str, *, cancelled=lambda: False) -> dict[str, Any]:
         service = self.service
         with service.lock:
@@ -330,7 +368,17 @@ class ResearchWorkflow:
                 elif state.get("phase") in {"proposal-ready", "committed"}:
                     raise ContractError("saved research proposal is incomplete")
 
-            context = self._context(proof_id, obstruction_id)
+            if state and (state.get('stale_authority') or service.store.head(proof_id)[0] != saved_identity['revision']):
+                # Validate A's original bytes even when a newer packet exists.
+                self._original_context(saved_identity)
+                state['stale_authority'] = {'revision': service.store.head(proof_id)[0]}
+                self._save(operation_id, state)
+                outcome = stale_outcome(service, operation_id)
+                if state.get('lease'):
+                    lease = state['lease']
+                    service.store.release_lease(proof_id, lease['lease_id'], fencing_token=lease['fencing_token'])
+                raise ResearchResponseRejected(outcome)
+            context = self._context(proof_id, obstruction_id, saved_identity=state.get('identity') if state else None)
             identity = {key: context[key] for key in (
                 "proof_id", "obstruction_id", "claim_id", "formal_run_id",
                 "formal_state_ids", "environment_hash", "packet_artifact",
@@ -429,7 +477,9 @@ class ResearchWorkflow:
 
                 lease = state["lease"]
                 if service.store.head(proof_id)[0] != lease["base_revision"]:
-                    raise ContractError("proof changed during research; do not rebase the saved suggestion")
+                    state['stale_authority'] = {'revision': service.store.head(proof_id)[0]}
+                    self._save(operation_id, state)
+                    raise ResearchResponseRejected(stale_outcome(service, operation_id))
                 commit = service.gate.commit(Proposal(
                     proof_id, lease["actor"], lease["worker_class"], ops=tuple(ops),
                     base_revision=lease["base_revision"], lease_id=lease["lease_id"],
