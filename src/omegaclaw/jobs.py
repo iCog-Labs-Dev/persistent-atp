@@ -27,6 +27,8 @@ class JobLedger:
         for column in ('formal_json', 'cycle_json', 'intake_json', 'research_json', 'refinement_json', 'bounded_json'):
             if column not in columns:
                 self.conn.execute(f'ALTER TABLE operations ADD COLUMN {column} TEXT')
+        if 'request_body' not in columns:
+            self.conn.execute('ALTER TABLE operations ADD COLUMN request_body BLOB')
         from .bounded_ledger import create_tables
         create_tables(self.conn)
 
@@ -46,9 +48,9 @@ class JobLedger:
                 result = {"operation_id": operation_id, "phase": "submitted", "transport_status": "accepted"}
                 if request["operation"] in {"proof-cycle", "proof-cycle-selected", "parent-refine",'bounded-refine'}:
                     result["proof_id"] = request["arguments"]["proof"]
-                self.conn.execute("INSERT INTO operations (operation_id, request_id, body_hash, workspace, operation, phase, response) VALUES (?,?,?,?,?,?,?)", (
+                self.conn.execute("INSERT INTO operations (operation_id, request_id, body_hash, workspace, operation, phase, response, request_body) VALUES (?,?,?,?,?,?,?,?)", (
                     operation_id, request["request_id"], digest, request["workspace"],
-                    request["operation"], "submitted", json.dumps(result, sort_keys=True),
+                    request["operation"], "submitted", json.dumps(result, sort_keys=True), body,
                 ))
                 created = True
             self.conn.execute("COMMIT")

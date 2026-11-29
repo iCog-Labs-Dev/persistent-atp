@@ -5,7 +5,7 @@ import json
 
 from commit_gate.canon import content_hash
 
-from .contracts import ContractError
+from .contracts import ContractError, validate_request
 from .frameworks.settlement import PUBLIC_FORMAT, REJECTION_CODE
 
 RESPONSE_FORMAT = 'persistent-atp-research-response-v1'
@@ -37,10 +37,23 @@ def response_receipt(service, operation, state, raw):
     job = _job(service, operation)
     if job['operation'] != 'lemma-bridge':
         raise ContractError('research receipt belongs to another operation kind')
-    return {'format': RESPONSE_FORMAT, 'operation_id': operation,
+    receipt = {'format': RESPONSE_FORMAT, 'operation_id': operation,
         'request_body_hash': 'sha256:' + job['body_hash'],
         'identity_digest': state['identity_digest'], 'provider': state['provider'],
         'raw_text': raw, 'raw_hash': 'sha256:' + hashlib.sha256(raw.encode('utf-8')).hexdigest()}
+    # Migrated legacy jobs retain NULL: do not reconstruct bytes that were
+    # never stored or change their historical receipt shape during recovery.
+    if job['request_body'] is not None:
+        body = bytes(job['request_body'])
+        request = validate_request(json.loads(body))
+        identity = state.get('identity') or {}
+        if (hashlib.sha256(body).hexdigest() != job['body_hash']
+                or request['request_id'] != job['request_id'] or request['workspace'] != job['workspace']
+                or request['operation'] != job['operation']
+                or request['arguments'] != {'proof': identity.get('proof_id'), 'obstruction': identity.get('obstruction_id')}):
+            raise ContractError('retained research request differs from its admitted operation')
+        receipt['admitted_request'] = {'operation_id': operation, 'request_id': job['request_id'], 'body_hex': body.hex()}
+    return receipt
 
 
 def received_text(service, operation, state):

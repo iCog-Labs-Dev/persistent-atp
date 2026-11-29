@@ -22,13 +22,25 @@ def research_provenance(service, research, hypothesis):
     provenance = research.get('provenance') or {}
     context, receipt = provenance.get('context') or {}, provenance.get('response_receipt') or {}
     raw = receipt.get('raw_text')
+    from .contracts import validate_request
+    from .specification import parse_json
+    admitted = receipt.get('admitted_request') or {}
+    try:
+        body = bytes.fromhex(admitted['body_hex'])
+        request = validate_request(parse_json(body.decode('utf-8')))
+    except (KeyError, TypeError, ValueError) as error:
+        raise ValueError('research provenance lacks its exact admitted request bytes') from error
     if (receipt.get('format') != 'persistent-atp-research-response-v1'
             or receipt.get('operation_id') != research['operation_id']
             or receipt.get('provider') != research['provider']
             or receipt.get('identity_digest') != content_hash(context)
             or not isinstance(raw, str)
             or receipt.get('raw_hash') != 'sha256:' + hashlib.sha256(raw.encode()).hexdigest()
-            or not isinstance(receipt.get('request_body_hash'), str)
+            or receipt.get('request_body_hash') != 'sha256:' + hashlib.sha256(body).hexdigest()
+            or admitted.get('operation_id') != research['operation_id']
+            or admitted.get('request_id') != request['request_id']
+            or request['operation'] != 'lemma-bridge'
+            or request['arguments'] != {'proof': research['proof_id'], 'obstruction': research['obstruction_id']}
             or any(context.get(k) != research.get(k) for k in (
                 'proof_id', 'claim_id', 'obstruction_id', 'formal_run_id', 'packet_artifact', 'packet_digest'))):
         raise ValueError('refinement lacks a bound captured research response')

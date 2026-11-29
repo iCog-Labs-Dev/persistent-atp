@@ -105,8 +105,13 @@ def refinement_export(aligned_graph):
     context.update(packet_artifact=put('packet'), manifest_artifact=put({'manifest': True}),
         payload_artifact=put({'payload': True}), packet_digest=content_hash('packet'))
     raw = json.dumps({'candidates': [generated]})
+    request = {'schema_version': 1, 'request_id': 'research-request', 'workspace': 'reference',
+        'operation': 'lemma-bridge', 'arguments': {'proof': 'p1', 'obstruction': 'p1/obs'}}
+    request_bytes = json.dumps(request, sort_keys=True, separators=(',', ':')).encode()
     receipt = {'format': 'persistent-atp-research-response-v1', 'operation_id': 'research-child',
-        'provider': 'DeepSeek', 'identity_digest': content_hash(context), 'request_body_hash': content_hash('request'),
+        'provider': 'DeepSeek', 'identity_digest': content_hash(context),
+        'request_body_hash': 'sha256:' + hashlib.sha256(request_bytes).hexdigest(),
+        'admitted_request': {'operation_id': 'research-child', 'request_id': request['request_id'], 'body_hex': request_bytes.hex()},
         'raw_text': raw, 'raw_hash': 'sha256:' + hashlib.sha256(raw.encode()).hexdigest()}
     research.update(packet_artifact=context['packet_artifact'], packet_digest=context['packet_digest'],
         candidates=[generated], provenance={'context': context, 'response_receipt': receipt})
@@ -285,3 +290,29 @@ def test_live_refinement_requires_captured_research_provenance(refinement_export
     else: research['candidates'][0]['statement'] = 'Different candidate'
     with pytest.raises(ValueError):
         research_provenance(graph, research, hypothesis)
+
+
+@pytest.mark.parametrize('change', ['empty-hash', 'wrong-hash', 'missing-request', 'request-bytes',
+    'operation-id', 'request-id', 'proof', 'obstruction', 'operation-kind', 'duplicate-field'])
+def test_research_provenance_binds_exact_admitted_request_and_operation(refinement_export, change):
+    from omegaclaw.deployed_refinement import research_provenance
+    import hashlib
+    graph, _ = refinement_export
+    hypothesis = graph.view.node('p1/hypothesis')
+    research = json.loads(graph.artifacts.get(hypothesis.fields['result_artifact']))
+    receipt = research['provenance']['response_receipt']; admitted = receipt['admitted_request']
+    if change == 'empty-hash': receipt['request_body_hash'] = ''
+    elif change == 'wrong-hash': receipt['request_body_hash'] = content_hash('unrelated')
+    elif change == 'missing-request': receipt.pop('admitted_request')
+    elif change == 'request-bytes': admitted['body_hex'] += '20'
+    elif change == 'operation-id': admitted['operation_id'] = 'other-operation'
+    elif change == 'request-id': admitted['request_id'] = 'other-request'
+    else:
+        request = json.loads(bytes.fromhex(admitted['body_hex']))
+        if change in {'proof', 'obstruction'}: request['arguments'][change] = 'other'
+        elif change == 'operation-kind': request['operation'] = 'proof-status'; request['arguments'] = {'proof': 'p1'}
+        body = json.dumps(request).encode()
+        if change == 'duplicate-field': body = b'{"request_id":"duplicate",' + body[1:]
+        admitted['body_hex'] = body.hex()
+        receipt['request_body_hash'] = 'sha256:' + hashlib.sha256(body).hexdigest()
+    with pytest.raises(ValueError): research_provenance(graph, research, hypothesis)
