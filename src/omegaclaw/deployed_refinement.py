@@ -11,7 +11,7 @@ from commit_gate.apply import apply_ops
 from commit_gate.ops import ops_from_dicts
 from commit_gate.state import MemoryView
 from .export import check_export
-from .lemma_reuse import _artifact, _node, validate_binding
+from .lemma_reuse import _artifact, _node, validate_export_binding
 from .refinement_evidence import budget_evidence, verified_claim
 from commit_gate.canon import content_hash
 
@@ -119,7 +119,7 @@ def bounded_audit(service, proof, outcome):
 def parent_use_audit(service, proof, parent, binding_ref, audit_ref):
     """A supplied lemma is demonstrated reuse only after a bound native-use check."""
     binding = json.loads(_artifact(service, binding_ref))
-    validate_binding(service, binding)
+    validate_export_binding(service, binding)
     candidate = verified_claim(service, proof, binding['claim_id'], declaration_id=binding['declaration_id'])
     if (candidate['certificate_id'] == parent['certificate_id']
             or candidate['native_source_hash'] != binding.get('native_replay_source_hash')

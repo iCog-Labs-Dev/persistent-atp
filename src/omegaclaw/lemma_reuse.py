@@ -36,7 +36,12 @@ def _artifact(service, ref):
 
 
 def verified_lemma(service, proof, claim_id, *, certificate_id=None, replay_id=None):
-    """Read and validate a bounded source/replay binding from committed state."""
+    """Validate committed evidence and the current receiver runtime for live reuse."""
+    return _verified_lemma(service, proof, claim_id, certificate_id=certificate_id,
+        replay_id=replay_id, check_runtime=True)
+
+
+def _verified_lemma(service, proof, claim_id, *, certificate_id, replay_id, check_runtime):
     if not claim_id.startswith(proof + '/'):
         raise ValueError('reused lemma must belong to the parent proof')
     claim = _node(service, claim_id, 'Claim')
@@ -122,10 +127,15 @@ def verified_lemma(service, proof, claim_id, *, certificate_id=None, replay_id=N
     imports = ['Init']
     if environment.fields.get('audit_environment_artifact'):
         from .reuse_environment import binding as environment_binding, validate_profile
-        profile = json.loads(_artifact(service, environment.fields['audit_environment_artifact']))
-        configured = service.formal.reuse_profile()
-        if configured is None or configured != validate_profile(profile):
-            raise ValueError('reused lemma audit environment differs from configured profile')
+        profile = validate_profile(json.loads(_artifact(service, environment.fields['audit_environment_artifact'])),
+            verify_files=check_runtime)
+        if check_runtime:
+            runtime = getattr(getattr(service, 'formal', None), 'reuse_profile', None)
+            if not callable(runtime):
+                raise ValueError('live Mathlib reuse requires a configured formal runtime')
+            configured = runtime()
+            if configured is None or configured != profile:
+                raise ValueError('reused lemma audit environment differs from configured profile')
         if (profile['environment_hash'] != fields['environment_hash']
                 or profile['environment_id'] != environment.fields.get('provider_environment_id')
                 or profile['toolchain'] != environment.fields.get('toolchain')):
@@ -164,6 +174,20 @@ def validate_binding(service, binding):
         certificate_id=binding['certificate_id'], replay_id=binding['replay_id'])
     if current != binding:
         raise ValueError('saved verified lemma changed; reconcile the original parent input')
+
+
+def validate_export_binding(service, binding):
+    """Inspect retained evidence only; grants no live admission or replay authority.
+
+    Exported profiles describe the recorded environment. Its manifest, asset
+    pins, imports and replay/source bindings must agree, but paths are not opened
+    and no current receiver configuration or native installation is consulted.
+    Live callers must continue to use validate_binding instead.
+    """
+    current = _verified_lemma(service, binding['proof_id'], binding['claim_id'],
+        certificate_id=binding['certificate_id'], replay_id=binding['replay_id'], check_runtime=False)
+    if current != binding:
+        raise ValueError('saved verified lemma differs from retained export evidence')
 
 
 def prefix_source(binding, *, mode):

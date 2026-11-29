@@ -79,7 +79,8 @@ def _inventory(profile):
     return sorted(str(path) for path in paths)
 
 
-def _structure(profile):
+def _structure(profile, *, resolve_paths=True):
+    path_value = _path if resolve_paths else _asset_path
     fields = {'format', 'deployment_id', 'environment_id', 'provider_manifest', 'environment_hash',
         'toolchain', 'lean', 'project_root', 'library_paths', 'imports', 'provider_root', 'pantograph_root', 'files'}
     if not isinstance(profile, dict) or set(profile) != fields or profile['format'] != FORMAT:
@@ -109,13 +110,13 @@ def _structure(profile):
             or manifest['library']['imports'] != IMPORTS):
         raise ValueError('reuse environment requires the pinned Lean/Mathlib/Pantograph revisions')
     for value in (profile['lean'], profile['project_root'], profile['provider_root'], profile['pantograph_root'],
-                  *profile['library_paths']):_path(value)
+                  *profile['library_paths']):path_value(value)
     for value in profile['files']:_asset_path(value)
-    project = _path(profile['project_root'])
+    project = path_value(profile['project_root'])
     expected = {profile['lean']:manifest['lean_sha256'],
         str(project/'lake-manifest.json'):manifest['library']['lake_manifest_sha256'],
         str(project/'lean-toolchain'):manifest['library']['toolchain_sha256'],
-        str(_path(profile['provider_root'])/'gnn_inference/lean/GnnSearch.lean'):manifest['native']['native_helper_sha256']}
+        str(path_value(profile['provider_root'])/'gnn_inference/lean/GnnSearch.lean'):manifest['native']['native_helper_sha256']}
     for name, digest in manifest['library']['compiled'].items():
         path=project/name
         if Path(name).is_absolute() or '..' in Path(name).parts:
@@ -124,11 +125,11 @@ def _structure(profile):
     for name,digest in manifest['implementation'].items():
         if Path(name).is_absolute() or '..' in Path(name).parts:
             raise ValueError('provider implementation path escapes its root')
-        expected[str(_path(profile['provider_root'])/name)]=digest
+        expected[str(path_value(profile['provider_root'])/name)]=digest
     for name,digest in manifest['native']['compiled_backend_sha256'].items():
         if name not in {'Pantograph.olean','Pantograph/Serial.olean'}:
             raise ValueError('unsupported native compiled backend asset')
-        expected[str(_path(profile['pantograph_root'])/'.lake/build/lib'/name)]=digest
+        expected[str(path_value(profile['pantograph_root'])/'.lake/build/lib'/name)]=digest
     if set(manifest['native']['compiled_backend_sha256']) != {'Pantograph.olean','Pantograph/Serial.olean'}:
         raise ValueError('missing native compiled backend assets')
     for path,digest in expected.items():
@@ -155,7 +156,7 @@ def _check_checkout(root, expected):
 
 def validate_profile(profile, *, lean=None, imports=None, toolchain=None, deployment=None, verify_files=True):
     try:
-        _structure(profile)
+        _structure(profile, resolve_paths=verify_files)
         if (lean is not None and profile['lean'] != lean
                 or imports is not None and profile['imports'] != list(imports)
                 or toolchain is not None and profile['toolchain'] != toolchain):
