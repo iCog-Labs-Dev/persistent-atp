@@ -105,7 +105,7 @@ def refinement_export(aligned_graph):
     context.update(packet_artifact=put('packet'), manifest_artifact=put({'manifest': True}),
         payload_artifact=put({'payload': True}), packet_digest=content_hash('packet'))
     raw = json.dumps({'candidates': [generated]})
-    request = {'schema_version': 1, 'request_id': 'research-request', 'workspace': 'reference',
+    request = {'schema_version': 1, 'request_id': content_hash(['bounded-step', 'internal-bounded', 'research'])[7:], 'workspace': 'reference',
         'operation': 'lemma-bridge', 'arguments': {'proof': 'p1', 'obstruction': 'p1/obs'}}
     request_bytes = json.dumps(request, sort_keys=True, separators=(',', ':')).encode()
     receipt = {'format': 'persistent-atp-research-response-v1', 'operation_id': 'research-child',
@@ -138,6 +138,7 @@ def refinement_export(aligned_graph):
             'search_cap': DEFAULT_POLICY[phase]['max_steps'] if phase else 0,
             'replay_cap': DEFAULT_POLICY['replay']['max_steps'] if phase else 0,
             'search_used': 1 if phase else 0, 'replay_used': 1 if phase else 0})
+    steps[1]['body_hash'] = content_hash(request)
     report = {'format': 'persistent-atp-bounded-refinement-v1', 'proof_id': 'p1', 'policy': DEFAULT_POLICY,
         'task_operation_id': 'internal-bounded', 'reason': 'TARGET_VERIFIED', 'steps': steps, 'usage': {'search': 3, 'replay': 3},
         'selection': {'id': 'p1/hypothesis', 'fields': fields}}
@@ -280,7 +281,7 @@ def test_deployed_client_refreshes_complete_operations_after_compact_final(tmp_p
 @pytest.mark.parametrize('change', ['missing', 'provider', 'raw', 'context', 'candidate'])
 def test_live_refinement_requires_captured_research_provenance(refinement_export, change):
     from omegaclaw.deployed_refinement import research_provenance
-    graph, _ = refinement_export
+    graph, outcome = refinement_export
     hypothesis = graph.view.node('p1/hypothesis')
     research = json.loads(graph.artifacts.get(hypothesis.fields['result_artifact']))
     if change == 'missing': research.pop('provenance')
@@ -289,7 +290,8 @@ def test_live_refinement_requires_captured_research_provenance(refinement_export
     elif change == 'context': research['provenance']['context']['formal_run_id'] = 'other'
     else: research['candidates'][0]['statement'] = 'Different candidate'
     with pytest.raises(ValueError):
-        research_provenance(graph, research, hypothesis)
+        research_provenance(graph, research, hypothesis,
+            bounded_report=json.loads(graph.artifacts.get(outcome['bounded_audit_artifact'])), workspace_id='reference')
 
 
 @pytest.mark.parametrize('change', ['empty-hash', 'wrong-hash', 'missing-request', 'request-bytes',
@@ -297,7 +299,7 @@ def test_live_refinement_requires_captured_research_provenance(refinement_export
 def test_research_provenance_binds_exact_admitted_request_and_operation(refinement_export, change):
     from omegaclaw.deployed_refinement import research_provenance
     import hashlib
-    graph, _ = refinement_export
+    graph, outcome = refinement_export
     hypothesis = graph.view.node('p1/hypothesis')
     research = json.loads(graph.artifacts.get(hypothesis.fields['result_artifact']))
     receipt = research['provenance']['response_receipt']; admitted = receipt['admitted_request']
@@ -315,4 +317,55 @@ def test_research_provenance_binds_exact_admitted_request_and_operation(refineme
         if change == 'duplicate-field': body = b'{"request_id":"duplicate",' + body[1:]
         admitted['body_hex'] = body.hex()
         receipt['request_body_hash'] = 'sha256:' + hashlib.sha256(body).hexdigest()
-    with pytest.raises(ValueError): research_provenance(graph, research, hypothesis)
+    with pytest.raises(ValueError):
+        research_provenance(graph, research, hypothesis,
+            bounded_report=json.loads(graph.artifacts.get(outcome['bounded_audit_artifact'])), workspace_id='reference')
+
+
+@pytest.mark.parametrize('field', ['request_id', 'workspace'])
+@pytest.mark.parametrize('rebind_child_hash', [False, True])
+def test_rehashed_research_request_cannot_replace_the_committed_child_request(refinement_export, field, rebind_child_hash):
+    from commit_gate.canon import canonical_json
+    import hashlib
+    graph, outcome = refinement_export
+    hypothesis = graph.view.node('p1/hypothesis')
+    research = json.loads(graph.artifacts.get(hypothesis.fields['result_artifact']))
+    receipt = research['provenance']['response_receipt']
+    admitted = receipt['admitted_request']
+    request = json.loads(bytes.fromhex(admitted['body_hex']))
+    request[field] = 'substituted'
+    body = json.dumps(request, sort_keys=True, separators=(',', ':')).encode()
+    admitted.update(body_hex=body.hex(), request_id=request['request_id'])
+    receipt['request_body_hash'] = 'sha256:' + hashlib.sha256(body).hexdigest()
+    fields = dict(hypothesis.fields)
+    fields['result_artifact'] = graph.artifacts.put(canonical_json(research))
+    graph.view.set_field(hypothesis.node_id, 'result_artifact', fields['result_artifact'])
+    audit = json.loads(graph.artifacts.get(outcome['bounded_audit_artifact']))
+    audit['selection']['fields'] = fields
+    # Keep the committed research step's original request hash. Updating all
+    # receipt-local hashes and selection pointers must not bypass that anchor.
+    # Even a resealed child hash cannot change task-derived IDs or the receiver
+    # workspace carried by the correlated bounded operation.
+    if rebind_child_hash:
+        audit['steps'][1]['body_hash'] = content_hash(request)
+    ref = graph.artifacts.put(canonical_json(audit))
+    graph.view.remove_edge('p1/bounded-audit')
+    graph.view.add_edge('HAS_ARTIFACT', 'p1/c-1', ref, 'p1/bounded-audit')
+    outcome['bounded_audit_artifact'] = ref
+    with pytest.raises(ValueError, match='child request'):
+        assess_fixture(graph, outcome)
+
+
+@pytest.mark.parametrize('change', ['missing-hash', 'wrong-hash', 'wrong-child', 'wrong-task'])
+def test_research_provenance_requires_the_committed_child_binding(refinement_export, change):
+    from omegaclaw.deployed_refinement import research_provenance
+    graph, outcome = refinement_export
+    hypothesis = graph.view.node('p1/hypothesis')
+    research = json.loads(graph.artifacts.get(hypothesis.fields['result_artifact']))
+    report = json.loads(graph.artifacts.get(outcome['bounded_audit_artifact']))
+    if change == 'missing-hash': report['steps'][1].pop('body_hash')
+    elif change == 'wrong-hash': report['steps'][1]['body_hash'] = content_hash('different request')
+    elif change == 'wrong-child': report['steps'][1]['child'] = 'different-operation'
+    else: report['task_operation_id'] = 'different-task'
+    with pytest.raises(ValueError, match='child request'):
+        research_provenance(graph, research, hypothesis, bounded_report=report, workspace_id='reference')

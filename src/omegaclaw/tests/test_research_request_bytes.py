@@ -60,3 +60,20 @@ def test_migrated_legacy_job_does_not_invent_or_backfill_missing_request_bytes(a
     state['response_receipt'] = receipt
     assert received_text(service, operation, state) == 'legacy response'
     service.jobs.conn.close()
+
+
+def test_rehashed_private_admission_cannot_replace_the_reserved_child_request(admitted):
+    service, _, state, request = admitted
+    task = 'bounded-task'
+    request['request_id'] = content_hash(['bounded-step', task, 'research'])[7:]
+    operation = service.jobs.submit(request)[0]['operation_id']
+    service.jobs.conn.execute('INSERT INTO bounded_steps VALUES (?,?,?,?,?,?,?, ?,NULL,NULL,NULL)',
+        (task, 'research', operation, content_hash(request), canonical_json(request).decode(), 0, 0, 'reserved'))
+    receipt = response_receipt(service, operation, state, 'raw')
+    assert receipt['admitted_request']['request_id'] == request['request_id']
+    request['request_id'] = 'substituted'
+    body = json.dumps(request, sort_keys=True, separators=(',', ':')).encode()
+    service.jobs.conn.execute('UPDATE operations SET request_id=?,body_hash=?,request_body=? WHERE operation_id=?',
+        (request['request_id'], hashlib.sha256(body).hexdigest(), body, operation))
+    with pytest.raises(ContractError, match='reserved child request'):
+        response_receipt(service, operation, state, 'raw')

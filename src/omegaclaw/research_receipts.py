@@ -52,6 +52,11 @@ def response_receipt(service, operation, state, raw):
                 or request['operation'] != job['operation']
                 or request['arguments'] != {'proof': identity.get('proof_id'), 'obstruction': identity.get('obstruction_id')}):
             raise ContractError('retained research request differs from its admitted operation')
+        step = service.jobs.conn.execute('SELECT * FROM bounded_steps WHERE child=?', (operation,)).fetchone()
+        if step is not None and (step['step'] != 'research' or step['body_hash'] != content_hash(request)
+                or json.loads(step['request_body']) != request
+                or request['request_id'] != content_hash(['bounded-step', step['task'], 'research'])[7:]):
+            raise ContractError('research receipt differs from its reserved child request')
         receipt['admitted_request'] = {'operation_id': operation, 'request_id': job['request_id'], 'body_hex': body.hex()}
     return receipt
 

@@ -16,8 +16,8 @@ from .refinement_evidence import budget_evidence, verified_claim
 from commit_gate.canon import content_hash
 
 
-def research_provenance(service, research, hypothesis):
-    """Validate retained receiver-captured content; provider names alone are insufficient."""
+def research_provenance(service, research, hypothesis, *, bounded_report, workspace_id):
+    """Bind captured content to the committed child request, not receipt-local hashes."""
     from alignment.llm_client import extract_json_from_text
     provenance = research.get('provenance') or {}
     context, receipt = provenance.get('context') or {}, provenance.get('response_receipt') or {}
@@ -30,6 +30,15 @@ def research_provenance(service, research, hypothesis):
         request = validate_request(parse_json(body.decode('utf-8')))
     except (KeyError, TypeError, ValueError) as error:
         raise ValueError('research provenance lacks its exact admitted request bytes') from error
+    steps = [row for row in bounded_report.get('steps', []) if row.get('step') == 'research']
+    task = bounded_report.get('task_operation_id')
+    if (len(steps) != 1 or not isinstance(task, str) or not task
+            or not isinstance(workspace_id, str) or not workspace_id
+            or steps[0].get('status') != 'settled' or steps[0].get('child') != research['operation_id']
+            or steps[0].get('body_hash') != content_hash(request)
+            or request['request_id'] != content_hash(['bounded-step', task, 'research'])[7:]
+            or request['workspace'] != workspace_id):
+        raise ValueError('research receipt differs from its committed child request')
     if (receipt.get('format') != 'persistent-atp-research-response-v1'
             or receipt.get('operation_id') != research['operation_id']
             or receipt.get('provider') != research['provider']
@@ -53,7 +62,8 @@ def research_provenance(service, research, hypothesis):
     for key in ('packet_artifact', 'manifest_artifact', 'payload_artifact'):
         _artifact(service, context.get(key))
     return {'provider': receipt['provider'], 'raw_hash': receipt['raw_hash'],
-        'request_body_hash': receipt['request_body_hash'], 'context_digest': receipt['identity_digest']}
+        'request_body_hash': receipt['request_body_hash'], 'context_digest': receipt['identity_digest'],
+        'child_request_hash': steps[0]['body_hash'], 'request_id': request['request_id'], 'workspace_id': workspace_id}
 
 
 def exported_service(raw):
@@ -173,7 +183,8 @@ def assess_refinement_export(raw, final, policy, *, literal_target, operations=(
             or research.get('operation_id') != steps[1]['child']
             or research.get('provider') not in {'DeepSeek', 'ASIOne'}):
         raise ValueError('refinement lacks obstruction-bound research execution')
-    provenance = research_provenance(service, research, hypothesis)
+    provenance = research_provenance(service, research, hypothesis, bounded_report=report,
+        workspace_id=(final['operations']['bounded-refinement']).get('workspace_id'))
     candidates = {e.dst_id for e in service.view.edges_from(hypothesis.node_id, 'PROMOTED_TO')}
     dependencies = {e.dst_id for e in service.view.edges_from(parent_claim.node_id, 'DEPENDS_ON')}
     if len(candidates) != 1 or not candidates <= dependencies:
