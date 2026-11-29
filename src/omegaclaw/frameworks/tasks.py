@@ -73,7 +73,7 @@ class TaskWorkflow:
         normalized = {"spec": spec, "workspace": workspace, "max_cycles": cycles,
                       "max_research": research, "timeout_seconds": timeout, "reply_prefix": prefix}
         if request.get('refinement_policy') is not None:
-            if request['refinement_policy']!='bounded-v1' or not 1<=cycles<=2:
+            if request['refinement_policy'] not in {'bounded-v1','bounded-v2'} or not 1<=cycles<=2:
                 raise ValueError('bounded-v1 requires one or two parent attempts')
             raw=request.get('refinement_budget')
             policy=(refinement_policy_from_dict(raw) if raw is not None else
@@ -81,7 +81,9 @@ class TaskWorkflow:
                     144,128,cycles,research))
             if policy.max_parent_attempts!=cycles or policy.max_research!=research:
                 raise ValueError('bounded policy allowances differ from task limits')
-            normalized.update(refinement_policy='bounded-v1',refinement_budget=to_dict(policy))
+            if (request['refinement_policy']=='bounded-v2') != (getattr(policy,'version',1)==2):
+                raise ValueError('refinement policy version differs from task marker')
+            normalized.update(refinement_policy=request['refinement_policy'],refinement_budget=to_dict(policy))
         elif 'refinement_budget' in request:
             raise ValueError('refinement_budget requires explicit bounded-v1 policy')
         proof = request.get("proof_id")
@@ -333,7 +335,7 @@ class TaskWorkflow:
             if not task["request"]["max_cycles"]:
                 self._finish_step(task, "status", None, reason="TASK_CYCLE_LIMIT_REACHED")
                 return
-            if task['request'].get('refinement_policy')=='bounded-v1':
+            if task['request'].get('refinement_policy') in {'bounded-v1','bounded-v2'}:
                 if not task.get('bounded_input'):
                     status=self.adapter.status(proof)
                     created=self.state.snapshot()['intents'].get(task['steps'].get('create'),{})
@@ -628,6 +630,7 @@ class TaskWorkflow:
                 "budget", 'summary', 'run_id', 'claim_id', 'execution_settled', 'execution_reconciliation',
                 'lemma_use_audit_artifact', 'refinement_artifact', 'previous_declaration_id', 'declaration_id',
                 'bounded_audit_artifact','bounded_usage','cycles_used','research_used','candidate_attempts',
+                'candidate_chain','research_generations','use_audit_account','phase_counts','bounded_snapshot',
                 'selected_hypothesis_id','reason','settlement_evidence','validation_errors') if key in value}
             fields["rendering_incomplete"] = set(value) - set(fields) != set()
             for key, item in list(fields.items()):

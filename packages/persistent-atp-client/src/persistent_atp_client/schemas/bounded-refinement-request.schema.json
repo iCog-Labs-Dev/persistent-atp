@@ -83,8 +83,14 @@
     },
     "deadline": {
       "anyOf": [
-        {"type": "null"},
-        {"type": "string", "format": "date-time", "pattern": "Z$"}
+        {
+          "type": "null"
+        },
+        {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "Z$"
+        }
       ]
     }
   },
@@ -686,52 +692,114 @@
       }
     },
     "refinementPolicy": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "initial",
-        "candidate",
-        "parent",
-        "replay",
-        "total_search_steps",
-        "total_replay_steps",
-        "max_parent_attempts",
-        "max_research"
-      ],
-      "properties": {
-        "initial": {
-          "$ref": "#/$defs/budget"
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "initial",
+            "candidate",
+            "parent",
+            "replay",
+            "total_search_steps",
+            "total_replay_steps",
+            "max_parent_attempts",
+            "max_research"
+          ],
+          "properties": {
+            "initial": {
+              "$ref": "#/$defs/budget"
+            },
+            "candidate": {
+              "$ref": "#/$defs/budget"
+            },
+            "parent": {
+              "$ref": "#/$defs/budget"
+            },
+            "replay": {
+              "$ref": "#/$defs/budget"
+            },
+            "total_search_steps": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 3000000
+            },
+            "total_replay_steps": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 3000000
+            },
+            "max_parent_attempts": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2
+            },
+            "max_research": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1
+            }
+          }
         },
-        "candidate": {
-          "$ref": "#/$defs/budget"
-        },
-        "parent": {
-          "$ref": "#/$defs/budget"
-        },
-        "replay": {
-          "$ref": "#/$defs/budget"
-        },
-        "total_search_steps": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 3000000
-        },
-        "total_replay_steps": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 3000000
-        },
-        "max_parent_attempts": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 2
-        },
-        "max_research": {
-          "type": "integer",
-          "minimum": 0,
-          "maximum": 1
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "initial",
+            "candidate",
+            "parent",
+            "replay",
+            "total_search_steps",
+            "total_replay_steps",
+            "max_parent_attempts",
+            "max_research",
+            "version",
+            "max_candidate_ordinals"
+          ],
+          "properties": {
+            "initial": {
+              "$ref": "#/$defs/budget"
+            },
+            "candidate": {
+              "$ref": "#/$defs/budget"
+            },
+            "parent": {
+              "$ref": "#/$defs/budget"
+            },
+            "replay": {
+              "$ref": "#/$defs/budget"
+            },
+            "total_search_steps": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 3000000
+            },
+            "total_replay_steps": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 3000000
+            },
+            "max_parent_attempts": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2
+            },
+            "max_research": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "version": {
+              "const": 2
+            },
+            "max_candidate_ordinals": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2
+            }
+          }
         }
-      }
+      ]
     },
     "boundedRefine": {
       "type": "object",
@@ -756,8 +824,27 @@
   },
   "allOf": [
     {
-      "if": {"properties": {"action": {"properties": {"kind": {"const": "bounded-refine"}}, "required": ["kind"]}}},
-      "then": {"properties": {"deadline": {"type": "string"}}}
+      "if": {
+        "properties": {
+          "action": {
+            "properties": {
+              "kind": {
+                "const": "bounded-refine"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "deadline": {
+            "type": "string"
+          }
+        }
+      }
     },
     {
       "if": {

@@ -587,10 +587,22 @@ class ReferenceReceiver:
                 with self._service_lock:
                     from .bounded_ledger import BoundedLedger
                     ledger=BoundedLedger(self.service.jobs);task=job['operation_id']
+                    bounded_state=ledger.state(task)
                     outcome.update(bounded_usage=ledger.usage(task),
                         cycles_used=sum(ledger.step(task,name) is not None for name in ('initial','refine')),
                         research_used=int(ledger.step(task,'research') is not None),
-                        candidate_attempts=int(ledger.step(task,'verify') is not None))
+                        candidate_attempts=(len(bounded_state.get('candidate_chain',[])) if getattr(request.action.policy,'version',1)==2 else int(ledger.step(task,'verify') is not None)))
+                    if getattr(request.action.policy,'version',1)==2:
+                        from .usage_audit import ParentUseAudit
+                        generation=self.service.jobs.conn.execute('SELECT 1 FROM bounded_generations WHERE task=?',(task,)).fetchone()
+                        outcome.update(candidate_chain=bounded_state.get('candidate_chain',[]),research_generations=int(generation is not None),
+                            use_audit_account=ParentUseAudit(self.service).account(task))
+                        from .bounded_snapshot import snapshot
+                        try:
+                            retained=snapshot(self.service,task,outcome['error_code'])
+                            if retained is not None:outcome['bounded_snapshot']=retained
+                        except (ValueError,KeyError,TypeError) as snapshot_error:
+                            outcome['bounded_snapshot_error']=str(snapshot_error)[:512]
             if job is not None:
                 with self._service_lock:
                     self.service.jobs.update(job['operation_id'], {**outcome, 'phase': 'failed',
@@ -726,6 +738,8 @@ class ReferenceReceiver:
                     for key, format_ in (('bounded_audit_artifact','persistent-atp-bounded-refinement-v1'),
                                          ('lemma_use_audit_artifact', 'persistent-atp-lemma-use-audit-v1'),
                                          ('refinement_artifact', 'persistent-atp-parent-refinement-v1')):
+                        if key=='bounded_audit_artifact' and isinstance(action,BoundedRefine) and getattr(action.policy,'version',1)==2:
+                            format_='persistent-atp-bounded-refinement-v2'
                         ref = outcome.get(key)
                         node = self.service.view.node(ref) if isinstance(ref, str) else None
                         if (node is not None and node.label == 'Artifact' and node.fields.get('format') == format_

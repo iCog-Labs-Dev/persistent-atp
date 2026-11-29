@@ -49,3 +49,17 @@ def test_old_task_cache_does_not_silently_gain_refinement_allowances(tmp_path):
             assert 'bounded-refine' not in [r.action.kind for r in port.requests]
         finally:restored.client.close()
     finally:adapter.client.close()
+
+
+def test_opt_in_v2_task_preserves_policy_version_on_the_wire(tmp_path):
+    from persistent_atp_client import RefinementPolicyV2
+    policy=RefinementPolicyV2(Budget(144,60000),Budget(72,60000),Budget(144,60000),Budget(128,30000),432,384)
+    port=BoundedTaskPort();adapter=OmegaAdapter(port,workspace='reference',cache_path=tmp_path/'state.json')
+    try:
+        identity=adapter.tasks.accept('channel','bounded-v2',{'spec':SPEC,'max_cycles':2,'max_research':1,
+            'refinement_policy':'bounded-v2','refinement_budget':to_dict(policy)})
+        done=finish(adapter,identity)
+        sent=[r for r in port.requests if r.action.kind=='bounded-refine']
+        assert len(sent)==1 and sent[0].action.policy==policy
+        assert done['cycles']==2 and done['research']==1
+    finally:adapter.client.close()

@@ -13,6 +13,7 @@ class BoundedBlocked(ValueError):
 
 
 def create_tables(conn):
+    conn.execute('CREATE TABLE IF NOT EXISTS bounded_generations (task TEXT PRIMARY KEY, child TEXT NOT NULL, identity_digest TEXT NOT NULL)')
     conn.execute('CREATE TABLE IF NOT EXISTS bounded_owners (proof TEXT PRIMARY KEY, operation TEXT NOT NULL)')
     conn.execute('''CREATE TABLE IF NOT EXISTS bounded_steps (
         task TEXT NOT NULL, step TEXT NOT NULL, child TEXT NOT NULL UNIQUE, body_hash TEXT NOT NULL, request_body TEXT NOT NULL,
@@ -63,6 +64,10 @@ class BoundedLedger:
             owner=self.owner(state['proof_id'])
             if owner and owner!=task:raise BoundedBlocked('another bounded task owns this proof')
             self.conn.execute('INSERT OR IGNORE INTO bounded_owners VALUES (?,?)',(state['proof_id'],task))
+            if state['request']['policy'].get('version')==2:
+                from .usage_audit import create_table,MAX_MS
+                create_table(self.conn)
+                self.conn.execute("INSERT OR IGNORE INTO parent_use_operations VALUES (?,'protected',NULL,NULL,NULL,1,?)",(task,MAX_MS))
             self._save(task,state);self.audit(task,'admitted',state['request'])
             return state
 
@@ -96,12 +101,51 @@ class BoundedLedger:
                 return old
             if self.owner(state['proof_id'])!=task:raise BoundedBlocked('bounded task lost proof ownership')
             used=self.usage(task);policy=state['request']['policy']
+            protected = policy.get('version')==2 and name.startswith('verify:')
+            parent_search=policy['parent']['max_steps'] if protected else 0
+            parent_replay=policy['replay']['max_steps'] if protected else 0
+            if protected and (used['search']+search+parent_search>policy['total_search_steps'] or used['replay']+replay+parent_replay>policy['total_replay_steps']):
+                raise BoundedBlocked('PROTECTED_PARENT_ALLOWANCE_REQUIRED')
             if used['search']+search>policy['total_search_steps'] or used['replay']+replay>policy['total_replay_steps']:
                 raise BoundedBlocked('CUMULATIVE_BUDGET_EXHAUSTED')
             self.conn.execute('INSERT INTO bounded_steps VALUES (?,?,?,?,?,?,?,?,NULL,NULL,NULL)',
                 (task,name,child,digest,canonical_json(request).decode(),search,replay,'reserved'))
             self.audit(task,'reserved',{'step':name,'child':child,'search':search,'replay':replay,'body_hash':digest})
             return self.step(task,name)
+
+    def select(self,task,selection):
+        with self.transaction():
+            state=self.state(task);policy=state['request']['policy']
+            chain=state.get('candidate_chain',[])
+            ordinal=selection['ordinal']
+            if ordinal<=len(chain):
+                if chain[ordinal-1]['selection']!=selection:raise BoundedBlocked('selected ordinal binding changed')
+                return state
+            if state['phase']!='select' or ordinal!=len(chain)+1 or ordinal>policy['max_candidate_ordinals']:
+                raise BoundedBlocked('candidate ordinal allocation is stale or exhausted')
+            if self.owner(state['proof_id'])!=task:raise BoundedBlocked('candidate selection lost proof ownership')
+            used=self.usage(task)
+            if (used['search']+policy['candidate']['max_steps']+policy['parent']['max_steps']>policy['total_search_steps']
+                    or used['replay']+2*policy['replay']['max_steps']>policy['total_replay_steps']):
+                raise BoundedBlocked('PROTECTED_PARENT_ALLOWANCE_REQUIRED')
+            audit=self.conn.execute('SELECT status FROM parent_use_operations WHERE task=?',(task,)).fetchone()
+            if not audit or audit[0]!='protected':raise BoundedBlocked('parent audit capacity is unavailable')
+            chain.append({'ordinal':ordinal,'selection':selection,'decisions':[]})
+            state.update(candidate_chain=chain,selection=selection,phase='formalize',workflow_version=2)
+            state.pop('candidate_result',None);state.pop('formalization_result',None);state.pop('candidate_claim_id',None)
+            self._save(task,state);self.audit(task,'candidate-selected',selection)
+            return state
+
+    def claim_generation(self,task,child,identity_digest):
+        with self.transaction():
+            state=self.state(task);policy=state['request']['policy'];step=self.step(task,'research')
+            if (policy.get('version')!=2 or policy['max_research']!=1 or not step
+                    or step['child']!=child or step['status']!='reserved'
+                    or self.owner(state['proof_id'])!=task):raise BoundedBlocked('research generation has no admitted task allowance')
+            old=self.conn.execute('SELECT * FROM bounded_generations WHERE task=?',(task,)).fetchone()
+            if old:raise BoundedBlocked('original task-wide research generation requires receipt reconciliation')
+            self.conn.execute('INSERT INTO bounded_generations VALUES (?,?,?)',(task,child,identity_digest))
+            self.audit(task,'research-generation-claimed',{'child':child,'identity_digest':identity_digest})
 
     def record(self,task,child,proposal):
         with self.transaction():

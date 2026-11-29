@@ -108,7 +108,7 @@ def bounded_audit(service, proof, outcome):
     if not ref or not any(e.dst_id == ref for e in service.view.edges_from(proof + '/c-1', 'HAS_ARTIFACT')):
         raise ValueError('refinement lacks its committed bounded audit')
     report = json.loads(_artifact(service, ref))
-    if (report.get('format') != 'persistent-atp-bounded-refinement-v1' or report.get('proof_id') != proof
+    if (report.get('format') != ('persistent-atp-bounded-refinement-v2' if report.get('policy',{}).get('version')==2 else 'persistent-atp-bounded-refinement-v1') or report.get('proof_id') != proof
             or not isinstance(report.get('task_operation_id'), str) or not report['task_operation_id']
             or outcome.get('operation_id', report['task_operation_id']) != report['task_operation_id']
             or report.get('reason') != outcome.get('reason') or report.get('usage') != outcome.get('bounded_usage')):
@@ -158,7 +158,12 @@ def assess_refinement_export(raw, final, policy, *, literal_target, operations=(
     if report.get('policy') != policy:
         raise ValueError('refinement audit differs from original task limits')
     steps = report.get('steps') or []
-    if [row['step'] for row in steps] != ['initial', 'research', 'formalize', 'verify', 'refine']:
+    if policy.get('version')==2:
+        from .fallback_evidence import validate_v2_report
+        validate_v2_report(service,report)
+        valid=([r['step'] for r in steps[:2]]==['initial','research'] and steps[-1]['step']=='refine')
+    else:valid=[row['step'] for row in steps]==['initial', 'research', 'formalize', 'verify', 'refine']
+    if not valid:
         raise ValueError('verified refinement requires research, candidate verification and a subsequent parent attempt')
     accounting = budget_evidence(policy, steps)
     if (not accounting['all_children_settled'] or report.get('usage') != accounting['usage']
@@ -211,6 +216,10 @@ def assess_refinement_export(raw, final, policy, *, literal_target, operations=(
             raise ValueError('reused candidate record changed')
     audit_ref = outcome.get('lemma_use_audit_artifact')
     parent_use_audit(service, proof, parent, binding_ref, audit_ref)
+    if policy.get('version')==2:
+        attached=json.loads(_artifact(service,audit_ref))
+        if attached.get('execution_receipt')!=report['use_audit_account'].get('receipt'):
+            raise ValueError('actual-use receipt differs from bounded audit resource account')
     return {'mathematical_outcome': 'verified-refinement', 'formal_verified': True,
         'execution_settled': True, 'candidate': candidate, 'parent': parent,
         'research_provider': research['provider'], 'research_receipt': provenance, 'accounting': accounting,

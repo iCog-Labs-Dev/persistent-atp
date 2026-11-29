@@ -52,7 +52,7 @@ def task_request(spec, workspace, timeout=600, *, policy=None):
         'spec': validate_spec(spec), 'workspace': workspace,
         'max_cycles': policy['max_parent_attempts'], 'max_research': policy['max_research'],
         'timeout_seconds': timeout, 'reply_prefix': REPLY_PREFIX,
-        'refinement_policy': 'bounded-v1', 'refinement_budget': policy,
+        'refinement_policy': 'bounded-v2' if policy.get('version')==2 else 'bounded-v1', 'refinement_budget': policy,
     }
 
 

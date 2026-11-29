@@ -92,16 +92,31 @@ class RefinementPolicy:
             raise ValueError('bounded refinement supports at most one research generation')
 
 
+@dataclass(frozen=True, slots=True)
+class RefinementPolicyV2(RefinementPolicy):
+    """Opt-in two-ordinal fallback with protected parent and audit capacity."""
+    version: int = 2
+    max_candidate_ordinals: int = 2
+
+    def __post_init__(self):
+        RefinementPolicy.__post_init__(self)
+        if type(self.version) is not int or self.version != 2:
+            raise ValueError('unsupported refinement policy version')
+        if type(self.max_candidate_ordinals) is not int or not 1 <= self.max_candidate_ordinals <= 2:
+            raise ValueError('version 2 supports at most two candidate ordinals')
+
+
 def refinement_policy_from_dict(raw):
     from dataclasses import fields
-    if not isinstance(raw,dict) or set(raw)!={field.name for field in fields(RefinementPolicy)}:
+    cls = RefinementPolicyV2 if isinstance(raw, dict) and raw.get('version') == 2 else RefinementPolicy
+    if not isinstance(raw,dict) or set(raw)!={field.name for field in fields(cls)}:
         raise ValueError('invalid refinement policy fields')
     values=dict(raw)
     for name in ('initial','candidate','parent','replay'):
         if not isinstance(values[name],dict) or set(values[name])!={'max_steps','wall_clock_ms'}:
             raise ValueError('invalid phase budget')
         values[name]=Budget(**values[name])
-    return RefinementPolicy(**values)
+    return cls(**values)
 
 
 @dataclass(frozen=True, slots=True)

@@ -21,6 +21,11 @@ def prepare_obstruction_context(workflow, operation, state):
     """Finish an admitted stagnation result, recovering saved packet/lease identity."""
     service, proof, run = workflow.service, state['proof_id'], state['run_id']
     with service.lock:
+        from .bounded_ledger import BoundedLedger
+        owner = BoundedLedger(service.jobs).child_owner(operation)
+        bounded = BoundedLedger(service.jobs).state(owner) if owner else {}
+        if bounded.get('request', {}).get('policy', {}).get('version') == 2:
+            state.setdefault('native_search_observations', True)
         nodes = sorted(edge.dst_id for edge in service.view.edges_from(run, 'RAISED_OBSTRUCTION'))
         if not nodes:
             raise FormalV2Error('stagnated run has no committed obstruction')

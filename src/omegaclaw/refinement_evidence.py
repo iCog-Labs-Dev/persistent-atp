@@ -97,9 +97,10 @@ def budget_evidence(policy, steps):
     names=set();children=set();usage={'search':0,'replay':0}
     for row in steps:
         name=row['step']
-        if name not in PHASES or name in names or row['child'] in children:
+        phase_name=name.split(':')[0] if policy.get('version')==2 else name
+        if phase_name not in PHASES or name in names or row['child'] in children:
             raise ValueError('duplicate or unsupported bounded child')
-        names.add(name);children.add(row['child']);phase=PHASES[name][1]
+        names.add(name);children.add(row['child']);phase=PHASES[phase_name][1]
         expected_search=policy[phase]['max_steps'] if phase else 0
         expected_replay=policy['replay']['max_steps'] if phase else 0
         if (row['search_cap'],row['replay_cap'])!=(expected_search,expected_replay):
@@ -120,6 +121,8 @@ def budget_evidence(policy, steps):
 
 def assess_refinement(service, proof, operation, policy, *, live_generation=False):
     ledger=BoundedLedger(service.jobs);state=ledger.state(operation)
+    if policy.get('version')==2:
+        return assess_refinement_v2(service,proof,operation,policy,live_generation=live_generation)
     if not state or state['proof_id']!=proof or state['request']['policy']!=policy:
         raise ValueError('bounded run differs from experiment request')
     rows=[dict(row) for row in service.jobs.conn.execute('SELECT * FROM bounded_steps WHERE task=? ORDER BY rowid',(operation,))]
@@ -198,3 +201,31 @@ def assess_refinement(service, proof, operation, policy, *, live_generation=Fals
         'live_refinement_verified':classification=='verified-refinement' and live_generation,
         'execution_settled':True if settled else None,'accounting':accounting,'verified_claims':verified,
         'reuse':reuse,'phase':state['phase'],'reason':outcome.get('reason')}
+
+
+def assess_refinement_v2(service,proof,operation,policy,*,live_generation=False):
+    from .fallback_evidence import validate_v2_report
+    from .deployed_refinement import parent_use_audit
+    ledger=BoundedLedger(service.jobs);state=ledger.state(operation);outcome=state.get('outcome') or {}
+    if state.get('proof_id')!=proof or state['request']['policy']!=policy or state['phase']!='completed':
+        raise ValueError('versioned refinement has not settled its original request')
+    report=json.loads(_artifact(service,outcome['bounded_audit_artifact']))
+    accounting=validate_v2_report(service,report)
+    if (outcome.get('bounded_usage')!=accounting['usage'] or ledger.owner(proof) is not None
+            or not any(e.dst_id==outcome['bounded_audit_artifact'] for e in service.view.edges_from(proof+'/c-1','HAS_ARTIFACT'))):
+        raise ValueError('versioned settlement differs from retained authority')
+    verified={n.node_id:verified_claim(service,proof,n.node_id) for n in service.view.list_nodes(proof,'Claim') if n.fields.get('status')=='lean-verified'}
+    classification='completed-unverified';reuse=None
+    if proof+'/c-1' in verified:
+        parent=verified[proof+'/c-1'];declaration=_node(service,parent['declaration_id'],'FormalDeclaration')
+        binding=declaration.fields.get('lemma_reuse_artifact')
+        if binding:
+            reuse=parent_use_audit(service,proof,parent,binding,outcome.get('lemma_use_audit_artifact'))
+            attached=json.loads(_artifact(service,outcome['lemma_use_audit_artifact']))
+            if attached.get('execution_receipt')!=accounting['use_audit'].get('receipt'):raise ValueError('parent audit differs from the task audit account')
+            if accounting['use_audit'].get('receipt',{}).get('verdict')!='used':raise ValueError('versioned reuse lacks its positive executor receipt')
+            classification='verified-refinement'
+        else:classification='direct-proof'
+    return {'mathematical_outcome':classification,'formal_verified':proof+'/c-1' in verified,
+        'live_refinement_verified':classification=='verified-refinement' and live_generation,
+        'execution_settled':True,'accounting':accounting,'verified_claims':verified,'reuse':reuse,'phase':state['phase'],'reason':outcome.get('reason')}

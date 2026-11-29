@@ -342,6 +342,11 @@ class ResearchWorkflow:
             # A journal append may have succeeded before projection or the
             # operational completion record. Reconcile that commit first.
             service.catch_up(proof_id)
+            from .bounded_ledger import BoundedLedger
+            bounded_ledger = BoundedLedger(service.jobs)
+            owner = bounded_ledger.owner(proof_id)
+            if owner and bounded_ledger.child_owner(operation_id) != owner:
+                raise ContractError('research operation has no allowance under the active bounded task')
             state = service.jobs.research_state(operation_id)
             if state:
                 saved_identity = state.get("identity", {})
@@ -430,6 +435,11 @@ class ResearchWorkflow:
                     if (state.get('response_receipt_version') != 1 or state.get('generation_started')
                             or state.get('bounded_generation_started')):
                         raise ContractError('research response delivery is uncertain; retain the original operation')
+                    from .bounded_ledger import BoundedLedger
+                    with service.lock:
+                        owner = BoundedLedger(service.jobs).child_owner(operation_id)
+                        if owner and BoundedLedger(service.jobs).state(owner)['request']['policy'].get('version') == 2:
+                            BoundedLedger(service.jobs).claim_generation(owner, operation_id, state['identity_digest'])
                     state['generation_started'] = True
                     from .bounded_ledger import BoundedLedger
                     if BoundedLedger(service.jobs).child_owner(operation_id):
