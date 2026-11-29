@@ -87,6 +87,16 @@
           "path": "patches/mathematics-ai-atp/local-applications-v1.json",
           "sha256": "d75130ec5e506a4f5c8131e922b59289988433935ed9a5091d7ed375a5caa563"
         }
+      },
+      {
+        "patch": {
+          "path": "patches/mathematics-ai-atp/nonprogress-guard-v1.patch",
+          "sha256": "c340237e53d5bad7739d51a5284124252ef96e708de1b7410e2a801449df8860"
+        },
+        "manifest": {
+          "path": "patches/mathematics-ai-atp/nonprogress-guard-v1.json",
+          "sha256": "d020017868667dbd514fe17d5f98e81898b62ab7d70011e2b358b062e7f580f8"
+        }
       }
     ]
   },
@@ -129,7 +139,7 @@
     },
     {
       "path": "examples/formal_v2/constructed-deployments.json",
-      "sha256": "7c0af72a58c80d2191f99c5f759dce8b831d191bb6189c82987ff46e019b9d36"
+      "sha256": "38b6b2fdf9bd48174d92001dea0aa6508593d70fa7d1c5929596531afb4569ee"
     }
   ],
   "bootstrap": {

@@ -45,6 +45,28 @@
             "max_depth": 24,
             "top_k": 8
           }
+        },
+        "constructed-progress-guard-v1": {
+          "max_steps": 144,
+          "wall_clock_ms": 60000,
+          "default_wall_clock_ms": 30000,
+          "backend_settings": {
+            "model_calls": 24,
+            "max_nodes": 96,
+            "max_depth": 24,
+            "top_k": 8
+          }
+        },
+        "constructed-local-progress-v1": {
+          "max_steps": 144,
+          "wall_clock_ms": 60000,
+          "default_wall_clock_ms": 30000,
+          "backend_settings": {
+            "model_calls": 24,
+            "max_nodes": 96,
+            "max_depth": 24,
+            "top_k": 8
+          }
         }
       },
       "verification": {

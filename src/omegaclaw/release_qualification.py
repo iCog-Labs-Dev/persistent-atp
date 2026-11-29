@@ -22,6 +22,9 @@ from .deployment_manifest import load_manifest, source_identity, require_image_s
 
 CORE_JOBS = {'container-reference', 'core', 'coordinator-runtime', 'installed-package', 'mork-native', 'test (3.11)', 'test (3.13)'}
 NATIVE_MINIMUMS = {
+    'maths_ai/accepted_gnn/tests/test_local_applications.py': 7,
+    'maths_ai/accepted_gnn/tests/test_progress_guard.py': 2,
+    'maths_ai/formal/tests/test_progress_guard_native.py': 4,
     'maths_ai/accepted_gnn/tests/test_constructed_actions.py': 2,
     'maths_ai/formal/tests/test_constructed_native.py': 2,
     'maths_ai/formal/tests/test_frozen_native.py': 2,

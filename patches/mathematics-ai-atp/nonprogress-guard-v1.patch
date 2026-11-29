@@ -1,0 +1,348 @@
+diff --git a/maths_ai/accepted_gnn/best_first.py b/maths_ai/accepted_gnn/best_first.py
+index 06037b8..bd1e7d2 100644
+--- a/maths_ai/accepted_gnn/best_first.py
++++ b/maths_ai/accepted_gnn/best_first.py
+@@ -9,7 +9,7 @@ import json
+ import math
+ import time
+ 
+-from maths_ai.gnn_inference.atp_lean_gnn.native_session import LiveStateError, TacticFailure
++from maths_ai.gnn_inference.atp_lean_gnn.native_session import LiveStateError, TacticFailure, NoProgress
+ from maths_ai.gnn_inference.atp_lean_gnn.proof_tasks import checked_header
+ from maths_ai.hybrid_reasoner.tactic_budget import TacticBudgetExhausted
+ 
+@@ -55,7 +55,8 @@ async def search_gnn(policy, session, header, verifier, *, budget=None, checkpoi
+         "retrieval_text_policy": "live_pretty_fields_v1", "status": "running", "proof_verified": False,
+         "model_calls": 0, "model_responses": 0, "tactic_trials": 0, "model_seconds": 0.0,
+         "nodes": [], "expansions": [], "trials": [], "verifications": [], "accepted_path": [],
+-        "pruned_depth": 0, "duplicate_candidates": 0, "frontier_size": 0}
++        "pruned_depth": 0, "duplicate_candidates": 0, "frontier_size": 0, "validated_noops": 0, "application_eligible": 0,
++        "applications_generated": 0, "applications_tried": 0, "applications_on_witness": 0}
+     frontier, snapshots = [], {}
+     reserved, dispatched = deque(), set()
+     sequence, call_limited = 0, False
+@@ -65,7 +66,7 @@ async def search_gnn(policy, session, header, verifier, *, budget=None, checkpoi
+ 
+     def save():
+         report["seconds"] = time.monotonic() - started
+-        report["frontier_size"] = len(frontier)
++        report["frontier_size"] = len(frontier) + len(reserved)
+         if checkpoint is not None:
+             checkpoint(report)
+ 
+@@ -109,6 +110,9 @@ async def search_gnn(policy, session, header, verifier, *, budget=None, checkpoi
+             heapq.heappush(frontier, (cost, sequence, identity, candidate))
+             sequence += 1
+         expansion['local_applications'] = getattr(prediction, 'application_summary', None)
++        summary = expansion['local_applications'] or {}
++        report['application_eligible'] += summary.get('eligible', 0)
++        report['applications_generated'] += summary.get('generated', 0)
+         for application in getattr(prediction, 'reserved', ()):
+             reserved.append((node['cost'], sequence, identity, application))
+             expansion.setdefault('reserved_applications', []).append(application.to_dict())
+@@ -140,13 +144,22 @@ async def search_gnn(policy, session, header, verifier, *, budget=None, checkpoi
+             report["tactic_trials"] += 1
+             trial = {"parent": parent, "code": candidate.code, "path_cost": cost, "status": "pending"}
+             trial['id'] = len(report['trials'])
+-            if is_reserved: trial['construction'] = candidate.to_dict()
++            if is_reserved:
++                trial['construction'] = candidate.to_dict()
++                report['applications_tried'] += 1
++            executed = getattr(session, 'executed_code', lambda parent, code: code)(snapshots[parent], candidate.code)
++            trial['executed_code'] = executed
+             report["trials"].append(trial)
+             save()
+             trial_started = time.monotonic()
+             try:
+                 child = await asyncio.wait_for(session.step(snapshots[parent], candidate.code),
+                     timeout=max(min(session.timeout, remaining()), .001))
++            except NoProgress as error:
++                trial.update(status="no_progress", guard="single-goal-norm-num-v1")
++                report["validated_noops"] += 1
++                save()
++                continue
+             except TacticFailure as error:
+                 trial.update(status="lean_error", error=str(error))
+                 save()
+@@ -155,7 +168,7 @@ async def search_gnn(policy, session, header, verifier, *, budget=None, checkpoi
+                 trial["seconds"] = time.monotonic() - trial_started
+             identity = len(report["nodes"])
+             snapshots[identity] = child
+-            node = {"id": identity, "parent": parent, "action": candidate.code, "cost": cost,
++            node = {"id": identity, "parent": parent, "action": executed, "cost": cost,
+                 "depth": report["nodes"][parent]["depth"] + 1, "state_id": child.state_id, "goals": list(child.goals)}
+             report["nodes"].append(node)
+             trial.update(status="executed", child=identity, pending_goals=len(child.goals))
+@@ -169,6 +182,11 @@ async def search_gnn(policy, session, header, verifier, *, budget=None, checkpoi
+                 report["verifications"].append({"node": identity, **verdict})
+                 if verdict.get("status") == "passed":
+                     report.update(status="solved", proof_verified=True, winning_node=identity, accepted_path=path)
++                    ancestry = set()
++                    cursor = identity
++                    while report["nodes"][cursor]["parent"] is not None:
++                        ancestry.add(cursor); cursor = report["nodes"][cursor]["parent"]
++                    report["applications_on_witness"] = sum(t.get("child") in ancestry and "construction" in t for t in report["trials"])
+                     break
+                 node["verification_rejected"] = True
+                 save()
+@@ -195,5 +213,6 @@ async def search_gnn(policy, session, header, verifier, *, budget=None, checkpoi
+             report["trials"][-1]["status"] = "interrupted"
+         raise
+     finally:
++        report["reserved_application_cutoffs"] = [{"parent": p, "code": a.code, "reason": report["status"]} for _, _, p, a in reserved]
+         save()
+     return report
+diff --git a/maths_ai/accepted_gnn/progress_guard.py b/maths_ai/accepted_gnn/progress_guard.py
+new file mode 100644
+index 0000000..9027a7b
+--- /dev/null
++++ b/maths_ai/accepted_gnn/progress_guard.py
+@@ -0,0 +1,8 @@
++"""Versioned, single-goal normalizer guard; no pretty-state comparison."""
++GUARD_PROFILE = 'constructed-progress-guard-v1'
++COMBINED_PROFILE = 'constructed-local-progress-v1'
++PROFILES = {GUARD_PROFILE, COMBINED_PROFILE}
++
++
++def executed_code(code, goals, enabled):
++    return 'fail_if_no_progress norm_num' if enabled and len(goals) == 1 and code == 'norm_num' else code
+diff --git a/maths_ai/accepted_gnn/tests/test_progress_guard.py b/maths_ai/accepted_gnn/tests/test_progress_guard.py
+new file mode 100644
+index 0000000..0874dd6
+--- /dev/null
++++ b/maths_ai/accepted_gnn/tests/test_progress_guard.py
+@@ -0,0 +1,35 @@
++import asyncio
++from types import SimpleNamespace
++import pytest
++from maths_ai.accepted_gnn.progress_guard import executed_code
++from maths_ai.accepted_gnn.best_first import search_gnn,GnnSearchBudget
++from maths_ai.gnn_inference.atp_lean_gnn.native_session import LiveLeanSession,NoProgress,TacticFailure
++
++
++def test_guard_requires_exact_normalizer_and_single_goal():
++    assert executed_code('norm_num',[{}],True)=='fail_if_no_progress norm_num'
++    for code,goals,on in [('norm_num',[{},{}],True),('norm_num',[],True),('simp',[{}],True),('norm_num',[{}],False)]:
++        assert executed_code(code,goals,on)==code
++    with pytest.raises(NoProgress):LiveLeanSession._snapshot({'status':'no_progress','guard':'single-goal-norm-num-v1'})
++    with pytest.raises(TacticFailure) as error:LiveLeanSession._snapshot({'status':'lean_error','error':'no progress made'})
++    assert type(error.value) is TacticFailure
++
++
++def test_noop_charged_once_without_expansion_and_alternative_closes():
++    candidates=[SimpleNamespace(code=c,tactic=c,log_probability=-i,to_dict=lambda c=c:{'code':c}) for i,c in enumerate(['norm_num','assumption'])]
++    class Policy:
++        def predict(self,*a,**kw):return SimpleNamespace(candidates=candidates,rejected=[])
++    class Session:
++        timeout=1
++        def executed_code(self,parent,code):return executed_code(code,parent.goals,True)
++        async def start_declaration(self,header):return SimpleNamespace(state_id=0,goals=[{}],closed=False)
++        async def step(self,parent,code):
++            if code=='norm_num':raise NoProgress('native verdict')
++            return SimpleNamespace(state_id=1,goals=[],closed=True)
++    class Verifier:
++        async def verify(self,header,path,**kwargs):return {'status':'passed'}
++    report=asyncio.run(search_gnn(Policy(),Session(),'theorem Probe : True',Verifier(),budget=GnnSearchBudget()))
++    assert report['validated_noops']==1 and report['tactic_trials']==2
++    assert report['model_calls']==1 and len(report['nodes'])==2
++    assert report['trials'][0]['executed_code']=='fail_if_no_progress norm_num'
++    assert report['proof_verified']
+diff --git a/maths_ai/formal/frozen_backend.py b/maths_ai/formal/frozen_backend.py
+index 060d2c8..0993359 100644
+--- a/maths_ai/formal/frozen_backend.py
++++ b/maths_ai/formal/frozen_backend.py
+@@ -12,7 +12,7 @@ class FrozenFormalBackend(MctsFormalBackend):
+     supports_universes = False
+ 
+     def validate_deployment(self, deployment, profile):
+-        if profile.name not in {PROFILE, CONSTRUCTED_PROFILE, LOCAL_PROFILE} or set(profile.backend_settings) - {"model_calls", "max_nodes", "max_depth", "top_k"}:
++        if profile.name not in {PROFILE, CONSTRUCTED_PROFILE, LOCAL_PROFILE, 'constructed-progress-guard-v1', 'constructed-local-progress-v1'} or set(profile.backend_settings) - {"model_calls", "max_nodes", "max_depth", "top_k"}:
+             raise ValueError("frozen runtime requires an explicit supported construction profile")
+         for key, value in profile.backend_settings.items():
+             if type(value) is not int or value < 1:
+diff --git a/maths_ai/formal/frozen_runtime.py b/maths_ai/formal/frozen_runtime.py
+index 1e0ca53..33249b2 100644
+--- a/maths_ai/formal/frozen_runtime.py
++++ b/maths_ai/formal/frozen_runtime.py
+@@ -83,7 +83,7 @@ class FrozenRuntime:
+         library = without_repl(environment_components(self.paths["source_root"], lean, self.imports))
+         root = Path(__file__).resolve().parents[1]
+         modules = [root / "accepted_gnn" / (name + ".py") for name in
+-                   ("flat_policy", "flat_actions", "best_first", "live_state", "constructed_actions", "constructed_policy", "local_applications")]
++                   ("flat_policy", "flat_actions", "best_first", "live_state", "constructed_actions", "constructed_policy", "local_applications", "progress_guard")]
+         modules += [root / "formal" / (name + ".py") for name in
+                     ("frozen_runtime", "frozen_backend", "source_units", "source_elaboration", "admission")]
+         modules += [root / "gnn_inference/atp_lean_gnn" / (name + ".py") for name in
+@@ -161,16 +161,17 @@ class FrozenRuntime:
+     async def prove(self, payload):
+         self.check_environment()
+         action_profile = payload.get("action_profile", PROFILE)
+-        if action_profile not in {PROFILE, CONSTRUCTED_PROFILE, 'constructed-local-applications-v1'}:
++        if action_profile not in {PROFILE, CONSTRUCTED_PROFILE, 'constructed-local-applications-v1', 'constructed-progress-guard-v1', 'constructed-local-progress-v1'}:
+             raise ValueError("unsupported action construction profile")
+         policy = self.policy if action_profile == PROFILE else ConstructedPolicy(self.policy.system)
+-        if action_profile == 'constructed-local-applications-v1': policy = LocalApplicationPolicy(self.policy.system)
++        if action_profile in {'constructed-local-applications-v1', 'constructed-local-progress-v1'}: policy = LocalApplicationPolicy(self.policy.system)
+         manifest = payload["manifest"]
+         target, actions = self.target(manifest)
+         allowance = TacticAllowance(payload["max_steps"])
+         deadline = time.monotonic() + payload["timeout_s"]
+         verifier = LeanProofVerifier(source_root=self.paths["source_root"], imports=self.imports, prefix=target["prefix"])
+         async with self.session(prefix=target["prefix"]) as session:
++            session.progress_guard = action_profile in {"constructed-progress-guard-v1", "constructed-local-progress-v1"}
+             try:
+                 root = await session.start_declaration(target["header"])
+             except LiveStateError as exc:
+diff --git a/maths_ai/formal/tests/test_progress_guard_native.py b/maths_ai/formal/tests/test_progress_guard_native.py
+new file mode 100644
+index 0000000..ea45afe
+--- /dev/null
++++ b/maths_ai/formal/tests/test_progress_guard_native.py
+@@ -0,0 +1,50 @@
++"""Pinned Lean goal observations for the opt-in normalizer guard."""
++import asyncio
++import os
++import pytest
++from maths_ai.gnn_inference.atp_lean_gnn.native_session import LiveLeanSession, NoProgress, TacticFailure
++
++
++@pytest.mark.parametrize('header,commands',[
++    ('theorem GuardProbe : ∀ P : Prop, P', ['intro P','norm_num']),
++    ('theorem GuardProbe : (2 : Nat) + 3 = 5', ['norm_num']),
++    ('theorem GuardProbe : ∀ (a : Nat), a = a ∧ a = a', ['intro a','constructor','norm_num']),
++])
++def test_native_guard_observations(header, commands):
++    source,panto=os.environ.get('MATHS_AI_FROZEN_SOURCE_ROOT'),os.environ.get('MATHS_AI_FROZEN_PANTOGRAPH')
++    if not source or not panto:pytest.skip('pinned native roots required')
++    async def run():
++        async with LiveLeanSession(source_root=source,pantograph_root=panto) as session:
++            session.progress_guard=True;state=await session.start_declaration(header)
++            for code in commands:
++                before=state
++                try:state=await session.step(state,code)
++                except NoProgress:
++                    assert code=='norm_num' and len(before.goals)==1
++                    return
++                if len(before.goals)>1 and code=='norm_num':
++                    assert session.executed_code(before,code)==code
++                if code=='constructor':assert len(state.goals)==2
++            if '+ 3' in header:assert state.closed
++    asyncio.run(run())
++
++
++def test_shared_metavariable_failure_is_never_reported_as_no_progress():
++    source,panto=os.environ.get('MATHS_AI_FROZEN_SOURCE_ROOT'),os.environ.get('MATHS_AI_FROZEN_PANTOGRAPH')
++    if not source or not panto:pytest.skip('pinned native roots required')
++    async def run(enabled):
++        async with LiveLeanSession(source_root=source,pantograph_root=panto) as session:
++            session.progress_guard=enabled
++            state=await session.start_declaration('theorem SharedProbe : ∀ (a : Nat), ∃ b : Nat, b = a')
++            state=await session.step(state,'intro a')
++            try:
++                result=await session.step(state,'refine ⟨_, ?_⟩')
++            except NoProgress:
++                pytest.fail('a non-normalizer / missing observation cannot establish a no-op')
++            except TacticFailure as error:
++                # This pinned serializer cannot expose this metavariable shape.
++                # It remains a dead edge with diagnostics under both profiles.
++                assert str(error)
++                return ('lean_error',str(error))
++            return ('goals',tuple(g['name'] for g in result.goals))
++    assert asyncio.run(run(False))==asyncio.run(run(True))
+diff --git a/maths_ai/gnn_inference/atp_lean_gnn/native_session.py b/maths_ai/gnn_inference/atp_lean_gnn/native_session.py
+index 95c3ec1..2b72cbf 100644
+--- a/maths_ai/gnn_inference/atp_lean_gnn/native_session.py
++++ b/maths_ai/gnn_inference/atp_lean_gnn/native_session.py
+@@ -61,6 +61,11 @@ class TacticFailure(RuntimeError):
+     pass
+ 
+ 
++class NoProgress(TacticFailure):
++    """A successful tactic followed by the native reducible progress check."""
++    pass
++
++
+ @dataclass(frozen=True)
+ class NativeSnapshot:
+     state_id: int
+@@ -110,6 +115,8 @@ class LiveLeanSession:
+ 
+     @staticmethod
+     def _snapshot(response):
++        if response.get("status") == "no_progress" and response.get("guard") == "single-goal-norm-num-v1":
++            raise NoProgress("validated single-goal norm_num no-op")
+         if response.get("status") == "lean_error":
+             raise TacticFailure(response.get("error", "native tactic failure"))
+         state, goals = response.get("state"), response.get("goals")
+@@ -154,10 +161,14 @@ class LiveLeanSession:
+             await self.close()
+             raise
+ 
++    def executed_code(self, parent, tactic):
++        from maths_ai.accepted_gnn.progress_guard import executed_code
++        return executed_code(tactic, parent.goals, getattr(self, "progress_guard", False))
++
+     async def step(self, parent, tactic):
+         if parent.closed or self.proc is None:
+             raise LiveStateError("cannot step closed/uninitialized state")
+-        request = json.dumps({"command": "step", "state": parent.state_id, "tactic": tactic}, ensure_ascii=False)
++        request = json.dumps({"command": "step", "state": parent.state_id, "tactic": tactic, "progress_guard": self.executed_code(parent, tactic) != tactic}, ensure_ascii=False)
+         self.proc.stdin.write((request + "\n").encode())
+         await self.proc.stdin.drain()
+         try:
+diff --git a/maths_ai/gnn_inference/lean/GnnSearch.lean b/maths_ai/gnn_inference/lean/GnnSearch.lean
+index ce3377e..9516127 100644
+--- a/maths_ai/gnn_inference/lean/GnnSearch.lean
++++ b/maths_ai/gnn_inference/lean/GnnSearch.lean
+@@ -28,6 +28,31 @@ def parseBlock (text : String) : TacticM Syntax := do
+   | .ok stx => pure stx
+   | .error error => throwError error
+ 
++/- The reducible comparison below follows Mathlib/Tactic/FailIfNoProgress.lean
++   (Thomas Murrills, Apache 2.0), pinned to 29dcec074de168ac2bf835a77ef68bbe069194c5.
++   The protocol returns a typed verdict after successful evaluation, so a tactic
++   throwing a similar diagnostic can never impersonate a no-progress verdict. -/
++def sameContext : List (Option LocalDecl) → List (Option LocalDecl) → MetaM Bool
++  | none :: xs, ys => sameContext xs ys
++  | xs, none :: ys => sameContext xs ys
++  | some x :: xs, some y :: ys => do
++    unless x.isLet == y.isLet && x.fvarId == y.fvarId do return false
++    unless (← withNewMCtxDepth <| isDefEq x.type y.type) do return false
++    if x.isLet then
++      unless (← withNewMCtxDepth <| isDefEq x.value y.value) do return false
++    sameContext xs ys
++  | [], [] => return true
++  | _, _ => return false
++
++def unchanged (old : MVarId) : TacticM Bool := do
++  let [newGoal] ← getUnsolvedGoals | return false
++  old.withContext do
++    let oldDecl ← old.getDecl
++    let newDecl ← newGoal.getDecl
++    unless (← withNewMCtxDepth <| withReducible <|
++        sameContext oldDecl.lctx.decls.toList newDecl.lctx.decls.toList) do return false
++    withNewMCtxDepth <| withReducible <| isDefEq oldDecl.type newDecl.type
++
+ partial def serve (states : Array Tactic.SavedState) : TacticM Unit := do
+   let line ← (← IO.getStdin).getLine
+   if line.isEmpty then throwError "GNN client disconnected"
+@@ -52,10 +77,19 @@ partial def serve (states : Array Tactic.SavedState) : TacticM Unit := do
+       let text ← match request.getObjValAs? String "tactic" with
+         | .ok value => pure value
+         | .error error => throwError error
++      let guard := (request.getObjValAs? Bool "progress_guard").toOption.getD false
++      let oldGoals ← getUnsolvedGoals
++      if guard && (text != "norm_num" || oldGoals.length != 1) then
++        throwError "Invalid progress guard request"
+       Term.withoutErrToSorry <| withoutRecover <| evalTactic (← parseBlock text)
+       Term.synthesizeSyntheticMVarsNoPostponing
+       let errors ← (← Core.getMessageLog).toList.filter (·.severity == .error) |>.mapM (·.toString)
+       unless errors.isEmpty do throwError (String.intercalate "\n" errors)
++      if guard then
++        if (← unchanged oldGoals.head!) then
++          before.restore (restoreInfo := true)
++          return (states, false, Json.mkObj [("status", toJson "no_progress"),
++            ("guard", toJson "single-goal-norm-num-v1")])
+       discard <| getUnsolvedGoals
+       let snapshot ← Tactic.saveState
+       return (states.push snapshot, false, ← describe states.size)

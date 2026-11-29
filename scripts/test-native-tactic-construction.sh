@@ -34,5 +34,7 @@ cd "$provider_dir"
 exec "${PROVIDER_TEST_PYTHON:-$provider_dir/.venv/bin/python}" -m pytest -q --tb=short \
   maths_ai/accepted_gnn/tests/test_constructed_actions.py \
   maths_ai/accepted_gnn/tests/test_local_applications.py \
+  maths_ai/accepted_gnn/tests/test_progress_guard.py \
+  maths_ai/formal/tests/test_progress_guard_native.py \
   maths_ai/formal/tests/test_constructed_native.py \
   maths_ai/formal/tests/test_frozen_native.py

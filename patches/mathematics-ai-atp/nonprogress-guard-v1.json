@@ -1,0 +1,22 @@
+{
+  "format": "persistent-atp-provider-extension-v1",
+  "profile": "constructed-local-progress-v1",
+  "patch_sha256": "c340237e53d5bad7739d51a5284124252ef96e708de1b7410e2a801449df8860",
+  "base_files": {
+    "maths_ai/accepted_gnn/best_first.py": "68dfb30c58ce3fdca093d391063dcfbc681f470821466ddfef97743d8399a5dc",
+    "maths_ai/formal/frozen_backend.py": "057abedb7a664313a6b25b51372f75a62be0362b2081cbe376fb5e6c35faa8fd",
+    "maths_ai/formal/frozen_runtime.py": "7029def86b612fabf58820f988f4e7837bac3e3802b6ee9843a78d4b118410c7",
+    "maths_ai/gnn_inference/atp_lean_gnn/native_session.py": "4e1d130e8428a7513c6919a806ae0e5288e5e3116f2b93d41f964ddacdd3955b",
+    "maths_ai/gnn_inference/lean/GnnSearch.lean": "88df366429509607384c7f94d32bc1f13c1d4018526adc0a583422cd0c2cf4ca"
+  },
+  "files": {
+    "maths_ai/accepted_gnn/best_first.py": "86ad1b4d21c52f7b566aaaf23e1714246e0edabb587000fa9f0ceb564bdc69da",
+    "maths_ai/accepted_gnn/progress_guard.py": "742156a54d70fab4549a5a94012c9b685f4761a5fb0dd949faa3cbfd6163a203",
+    "maths_ai/accepted_gnn/tests/test_progress_guard.py": "0ad936f3e73fc148ddedbfff1995c0523012185ffdb320b1ddf4748999d8a46d",
+    "maths_ai/formal/frozen_backend.py": "1e0895175370a0aee738c9b172d9514c18f87ef705ca1c7ddbf1511d36b41a90",
+    "maths_ai/formal/frozen_runtime.py": "5cdf159493912171f6cdec82319adc05920fe454e0e8d3b6de24188497eb88e7",
+    "maths_ai/formal/tests/test_progress_guard_native.py": "6207b8397e8023b79b2acd9452231a9ed9cb5f88bd88d418e31513fbd8c648cc",
+    "maths_ai/gnn_inference/atp_lean_gnn/native_session.py": "0d14db0dff04cf978658a5755951389bd62f5f19bb94cef72f20de0b16fa70e9",
+    "maths_ai/gnn_inference/lean/GnnSearch.lean": "627bf1b533c054e5cf4ca9f4ad118b5df29d2356e26027eb48184e82dd541632"
+  }
+}
