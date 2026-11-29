@@ -895,17 +895,25 @@ def _derive_suspected(
             recorded_note = str(entry["note"])
 
     if repeated_failure_family:
-        add(
-            SuspectedCause(
-                hypothesis=(
-                    "The environment lacks the symbol or lemma used by the "
-                    f"failing tactics (failure family {repeated_failure_family!r})."
-                ),
-                basis=EvidenceKind.HEURISTIC_OPTIMIZER,
-                note=f"same failure family across {len(attempts)} recorded attempts",
-                source_ids=obstruction_sources,
-            )
-        )
+        matching = [attempt for attempt in records.attempts
+                    if attempt.failure_family == repeated_failure_family
+                    and attempt.executor_result is not ExecutorResult.LEAN_ACCEPTED]
+        count = len(matching)
+        noun = "attempt" if count == 1 else "attempts"
+        hypothesis = f"Failure family {repeated_failure_family!r} appears in {count} recorded {noun}."
+        hashes = {attempt.diagnostic_hash for attempt in matching}
+        sources = obstruction_sources
+        note = ""
+        for diagnostic in records.diagnostics:
+            if diagnostic.artifact_hash not in hashes:
+                continue
+            unknown = re.match(r"unknown (?:identifier|constant)[: ]+['`‘]?([\w.]+)", diagnostic.text, re.I)
+            if unknown:
+                note = f"Lean reported an unknown declaration {unknown.group(1)!r}."
+                sources = (*sources, diagnostic.source_id)
+                break
+        add(SuspectedCause(hypothesis=hypothesis, basis=EvidenceKind.HEURISTIC_OPTIMIZER,
+                           note=note, source_ids=sources))
     add(
         SuspectedCause(
             hypothesis=_hypothesis_for_kind(kind),
@@ -1378,6 +1386,8 @@ def compile_obstruction(
             *(_Section(f'Native trial {e["trial"]}',
                 (json.dumps(e, sort_keys=True, ensure_ascii=True),), False, priority=0)
                 for e in native_search.get('examples', [])))
+    if repeated_family:
+        rendering_version += "+failure-count-v1"
     active = sections
     removed: set[str] = set()
     score_breakdowns, selection_reasons = {}, {}

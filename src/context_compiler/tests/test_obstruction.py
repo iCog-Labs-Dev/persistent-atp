@@ -266,7 +266,7 @@ def test_compiles_payload_packet_and_manifest():
     assert compilation.manifest["packet_digest"] == compilation.packet_digest
     assert compilation.manifest["budgets"] == {"text_tokens": 1200}
     assert compilation.manifest["compiler_version"] == "context/2"
-    assert compilation.manifest["rendering_version"] == "text/1"
+    assert compilation.manifest["rendering_version"] == "text/1+failure-count-v1"
     assert compilation.manifest["selection_policies"] == ["weighted-mmr-v1"]
     assert any(decision.score_breakdown for decision in compilation.result.selection_decisions)
     assert compilation.packet_digest.startswith("sha256:")
@@ -864,3 +864,30 @@ def test_max_failed_states_must_be_positive():
             case.task,
             max_failed_states=0,
         )
+
+
+def test_repeated_unification_failure_keeps_the_diagnosis_bound_to_the_attempts():
+    entries = default_entries()
+    for kind, identity, body in entries:
+        if kind == 'obstruction':
+            body.update(kind='search-policy', repeated_failure_family='unification', evidence=[])
+        if identity in {'p1/ta-6', 'p1/ta-7'}:
+            body.update(tactic_family='apply', executor_result='lean-rejected',
+                        failure_family='unification', diagnostic=DIAG_1)
+        if identity == 'p1/dg-1':
+            body.update(text='tactic apply failed to unify the conclusion with the goal',
+                        failure_family='unification', occurrences=2)
+    bundle, artifacts = make_bundle(entries)
+    result = compile_obstruction(make_request(text_budget=TextBudget(8192)), bundle,
+                                 MappingArtifactReader(artifacts), make_task())
+    assert "Failure family 'unification' appears in 2 recorded attempts." in result.packet.content
+    assert 'failed to unify' in result.packet.content
+    assert 'environment lacks' not in result.packet.content
+    assert 'unknown declaration' not in result.packet.content
+
+
+def test_unknown_declaration_attribution_cites_the_matching_diagnostic():
+    cause = compile_default().payload.suspected[0]
+    assert '1 recorded attempt.' in cause.hypothesis
+    assert "unknown declaration 'Finset.sum_range_succ'" in cause.note
+    assert 'p1/dg-1' in cause.source_ids

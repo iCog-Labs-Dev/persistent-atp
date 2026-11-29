@@ -17,7 +17,7 @@ def test_native_coverage_tracks_budget_and_keeps_legacy_shape():
     legacy=compile(8192,None)
     assert 'native_search' not in legacy.payload.to_dict()
     full=compile(8192,observations)
-    assert full.manifest['rendering_version']=='text/2'
+    assert full.manifest['rendering_version']=='text/2+failure-count-v1'
     assert full.payload.native_search['coverage']['included'] > 0
     assert 'Native search observations' in full.packet.content
     # Find the smallest fitting budget; aggregate evidence is mandatory,
