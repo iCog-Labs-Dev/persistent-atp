@@ -26,6 +26,7 @@ def test_same_export_classifies_strict_refinement_and_reports_explicit_limits(re
     result = classify_export(raw, final, operations=operations)
     assert result['mathematical_outcome'] == 'verified-refinement'
     assert result['live_refinement_verified'] is True
+    assert result['demonstrated_reuse'] is True
     assert result['dependencies']['closure_complete'] is False
     assert result['universe_metadata']['levels'] is None
     assert result['rendering_incomplete'] is True
@@ -39,8 +40,43 @@ def test_missing_generation_details_remain_controlled_reuse_not_live_refinement(
     result = classify_export(raw, final)
     assert result['formal_verified'] is True
     assert result['mathematical_outcome'] == 'controlled-reuse'
+    assert result['reuse_evidence']['artifact'] == final['cycle']['lemma_use_audit_artifact']
     assert result['live_refinement_verified'] is False
     assert result['missing_details']
+
+
+@pytest.mark.parametrize('change', ['missing', 'unlinked', 'unused', 'failed', 'boolean-exit',
+    'environment_hash', 'source_hash', 'certificate_id', 'lemma_binding_artifact', 'lemma_name', 'unverified-candidate'])
+def test_verified_parent_does_not_demonstrate_reuse_without_bound_actual_use(refinement_export, change):
+    from omegaclaw.deployed_refinement import assess_refinement_export
+    from omegaclaw.probe_inputs import DEFAULT_POLICY, expectation_result, scenario
+    graph, outcome = refinement_export
+    original_ref = outcome['lemma_use_audit_artifact']
+    if change == 'missing': outcome.pop('lemma_use_audit_artifact')
+    elif change == 'unlinked': graph.view.remove_edge('p1/use-audit')
+    elif change == 'unverified-candidate': graph.view.set_field('p1/c-2', 'status', 'provisional')
+    else:
+        audit = json.loads(graph.artifacts.get(original_ref))
+        if change == 'unused': audit['used'] = False
+        elif change == 'failed': audit['exit_code'] = 1
+        elif change == 'boolean-exit': audit['exit_code'] = False
+        else: audit[change] = 'changed'
+        ref = graph.artifacts.put(canonical_json(audit))
+        graph.view.remove_edge('p1/use-audit')
+        graph.view.add_edge('HAS_ARTIFACT', 'p1/c-1', ref, 'p1/use-audit')
+        outcome['lemma_use_audit_artifact'] = ref
+    raw, final, operations = retained(graph, outcome)
+    result = classify_export(raw, final, operations=operations)
+    assert result['formal_verified'] is True
+    assert result['mathematical_outcome'] == 'verified-proof'
+    assert result['reuse_supplied'] is True and result['demonstrated_reuse'] is False
+    assert result['live_refinement_verified'] is False
+    assert result['dependencies']['declarations'] == []
+    assert any('Reuse is unqualified:' in message for message in result['missing_details'])
+    assert expectation_result(result, scenario('verified'))['passed'] is True
+    assert expectation_result(result, scenario('verified-refinement'))['passed'] is False
+    with pytest.raises(ValueError):
+        assess_refinement_export(raw, final, DEFAULT_POLICY, literal_target='True', operations=operations)
 
 
 def test_unsettled_execution_never_becomes_a_settled_proof_outcome(refinement_export):

@@ -11,7 +11,7 @@ from pathlib import Path
 import subprocess
 
 from .deployed_refinement import (
-    assess_refinement_export, bounded_audit, bounded_operation, exported_service,
+    assess_refinement_export, bounded_audit, bounded_operation, exported_service, parent_use_audit,
 )
 from .refinement_evidence import verified_claim
 
@@ -76,6 +76,8 @@ def classify_export(raw, final, *, operations=(), expected_spec=None, source=Non
     classification = 'completed-unverified' if settled else 'unsettled-execution'
     refinement = None
     dependency = None
+    reuse = None
+    demonstrated_reuse = None
     if verified:
         if len(target['declaration_ids']) != 1:
             raise ValueError('verified outcome lacks a unique latest parent declaration')
@@ -84,11 +86,16 @@ def classify_export(raw, final, *, operations=(), expected_spec=None, source=Non
         declaration = service.view.node(parent['declaration_id'])
         reuse = declaration.fields.get('lemma_reuse_artifact')
         if reuse:
-            binding = json.loads(service.artifacts.get(reuse))
-            dependency = binding.get('lean_name')
+            try:
+                demonstrated_reuse = parent_use_audit(service, proof, parent, reuse,
+                    (final.get('cycle') or {}).get('lemma_use_audit_artifact'))
+            except (ValueError, KeyError, TypeError) as error:
+                incomplete.append('Reuse is unqualified: ' + str(error))
+            else:
+                dependency = demonstrated_reuse['lemma_name']
         if settled:
-            classification = 'controlled-reuse' if reuse else 'direct-proof'
-            if reuse and final.get('research_used') == 1 and final.get('cycles_used') == 2:
+            classification = 'controlled-reuse' if demonstrated_reuse else 'verified-proof' if reuse else 'direct-proof'
+            if demonstrated_reuse and final.get('research_used') == 1 and final.get('cycles_used') == 2:
                 try:
                     operation = bounded_operation(final, operations)
                     policy = bounded_audit(service, proof, operation)['policy']
@@ -108,6 +115,8 @@ def classify_export(raw, final, *, operations=(), expected_spec=None, source=Non
         'mathematical_outcome': classification, 'formal_verified': verified,
         'operational_passed': settled, 'execution_settled': final.get('execution_settled'),
         'live_refinement_verified': refinement is not None, 'refinement': refinement,
+        'reuse_supplied': reuse is not None, 'demonstrated_reuse': demonstrated_reuse is not None,
+        'reuse_evidence': demonstrated_reuse,
         'stopped_stage': target['stopped_stage'], 'target': target, 'searches': search_metadata(service, proof),
         'dependencies': {'scope': 'direct-reuse-declarations' if dependency else 'not-collected',
             'declarations': [dependency] if dependency else [], 'closure_complete': False},
