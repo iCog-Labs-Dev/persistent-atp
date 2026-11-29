@@ -4,6 +4,7 @@ This inspects retained verification evidence. It does not run Lean or grant
 verification authority. Live model execution must be supplied by the deployment.
 """
 import json
+import hashlib
 from types import SimpleNamespace
 
 from commit_gate.apply import apply_ops
@@ -12,6 +13,35 @@ from commit_gate.state import MemoryView
 from .export import check_export
 from .lemma_reuse import _artifact, _node
 from .refinement_evidence import budget_evidence, verified_claim
+from commit_gate.canon import content_hash
+
+
+def research_provenance(service, research, hypothesis):
+    """Validate retained receiver-captured content; provider names alone are insufficient."""
+    from alignment.llm_client import extract_json_from_text
+    provenance = research.get('provenance') or {}
+    context, receipt = provenance.get('context') or {}, provenance.get('response_receipt') or {}
+    raw = receipt.get('raw_text')
+    if (receipt.get('format') != 'persistent-atp-research-response-v1'
+            or receipt.get('operation_id') != research['operation_id']
+            or receipt.get('provider') != research['provider']
+            or receipt.get('identity_digest') != content_hash(context)
+            or not isinstance(raw, str)
+            or receipt.get('raw_hash') != 'sha256:' + hashlib.sha256(raw.encode()).hexdigest()
+            or not isinstance(receipt.get('request_body_hash'), str)
+            or any(context.get(k) != research.get(k) for k in (
+                'proof_id', 'claim_id', 'obstruction_id', 'formal_run_id', 'packet_artifact', 'packet_digest'))):
+        raise ValueError('refinement lacks a bound captured research response')
+    if extract_json_from_text(raw).get('candidates') != research.get('candidates'):
+        raise ValueError('research candidates differ from the captured provider response')
+    candidates = research.get('candidates') or []
+    if not any(candidate.get('statement', '').strip() == hypothesis.fields.get('statement')
+            and candidate.get('formalization_spec') == hypothesis.fields.get('formalization_spec') for candidate in candidates):
+        raise ValueError('selected candidate differs from captured research content')
+    for key in ('packet_artifact', 'manifest_artifact', 'payload_artifact'):
+        _artifact(service, context.get(key))
+    return {'provider': receipt['provider'], 'raw_hash': receipt['raw_hash'],
+        'request_body_hash': receipt['request_body_hash'], 'context_digest': receipt['identity_digest']}
 
 
 def exported_service(raw):
@@ -107,6 +137,7 @@ def assess_refinement_export(raw, final, policy, *, literal_target, operations=(
             or research.get('operation_id') != steps[1]['child']
             or research.get('provider') not in {'DeepSeek', 'ASIOne'}):
         raise ValueError('refinement lacks obstruction-bound research execution')
+    provenance = research_provenance(service, research, hypothesis)
     candidates = {e.dst_id for e in service.view.edges_from(hypothesis.node_id, 'PROMOTED_TO')}
     dependencies = {e.dst_id for e in service.view.edges_from(parent_claim.node_id, 'DEPENDS_ON')}
     if len(candidates) != 1 or not candidates <= dependencies:
@@ -141,5 +172,5 @@ def assess_refinement_export(raw, final, policy, *, literal_target, operations=(
         raise ValueError('parent independent replay lacks a bound successful actual-use audit')
     return {'mathematical_outcome': 'verified-refinement', 'formal_verified': True,
         'execution_settled': True, 'candidate': candidate, 'parent': parent,
-        'research_provider': research['provider'], 'accounting': accounting,
+        'research_provider': research['provider'], 'research_receipt': provenance, 'accounting': accounting,
         'usage_audit_artifact': audit_ref, 'live_model_execution': 'requires deployment provenance'}

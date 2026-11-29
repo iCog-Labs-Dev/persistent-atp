@@ -208,8 +208,8 @@ class ResearchWorkflow:
                 for index, candidate in enumerate(candidates, start=1)]
 
     @staticmethod
-    def _result(proof_id, obstruction_id, operation_id, identity, candidates, provider):
-        return {
+    def _result(proof_id, obstruction_id, operation_id, identity, candidates, provider, *, receipt=None):
+        result = {
             "format": "omega-lemma-bridge-result-v1",
             "proof_id": proof_id,
             "operation_id": operation_id,
@@ -222,6 +222,9 @@ class ResearchWorkflow:
             "candidates": candidates,
             "status": "speculative",
         }
+        if receipt is not None:
+            result['provenance'] = {'context': identity, 'response_receipt': receipt}
+        return result
 
     def _saved_proposal(self, proof_id, obstruction_id, operation_id, state):
         """Rebuild immutable ops from the saved response and exact result bytes."""
@@ -241,7 +244,8 @@ class ResearchWorkflow:
         if (not isinstance(provider, str) or not provider
                 or state.get("provider", provider) != provider
                 or result != self._result(proof_id, obstruction_id, operation_id,
-                    state["identity"], candidates, provider)):
+                    state["identity"], candidates, provider,
+                    receipt=state.get('response_receipt') if 'provenance' in result else None)):
             raise ContractError("saved research result differs from its operation and candidates")
 
         identity = state["identity"]
@@ -413,7 +417,7 @@ class ResearchWorkflow:
             with service.lock:
                 if "result_artifact" not in state:
                     result = self._result(proof_id, obstruction_id, operation_id, identity,
-                        candidates, state.get("provider", self.config.provider))
+                        candidates, state.get("provider", self.config.provider), receipt=state.get('response_receipt'))
                     result_bytes = canonical_json(result)
                     result_ref = service.artifacts.put(result_bytes)
                     if hash_content(result_bytes) != result_ref:

@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from commit_gate.canon import GENESIS_HASH, chain_hash
+from commit_gate.canon import GENESIS_HASH, chain_hash, content_hash
 from omegaclaw.deployed_refinement import assess_refinement_export
 from omegaclaw.probe_inputs import DEFAULT_POLICY
 from omegaclaw.tests.test_lemma_reuse import verified_graph
@@ -98,7 +98,23 @@ def refinement_export(aligned_graph):
     view.add_node('p1/fr-initial', 'FormalRun', {'status': 'stagnated'})
     research = {'format': 'omega-lemma-bridge-result-v1', 'proof_id': 'p1', 'claim_id': 'p1/c-1',
         'obstruction_id': 'p1/obs', 'formal_run_id': 'p1/fr-initial', 'operation_id': 'research-child', 'provider': 'DeepSeek'}
-    fields = {'candidate_kind': 'mathematical-claim', 'source_ids': ['p1/obs', 'p1/c-1'], 'result_artifact': put(research)}
+    from omegaclaw.tests.test_research_runtime import candidate
+    import hashlib
+    generated = candidate('True')
+    context = {key: research[key] for key in ('proof_id', 'claim_id', 'obstruction_id', 'formal_run_id')}
+    context.update(packet_artifact=put('packet'), manifest_artifact=put({'manifest': True}),
+        payload_artifact=put({'payload': True}), packet_digest=content_hash('packet'))
+    raw = json.dumps({'candidates': [generated]})
+    receipt = {'format': 'persistent-atp-research-response-v1', 'operation_id': 'research-child',
+        'provider': 'DeepSeek', 'identity_digest': content_hash(context), 'request_body_hash': content_hash('request'),
+        'raw_text': raw, 'raw_hash': 'sha256:' + hashlib.sha256(raw.encode()).hexdigest()}
+    research.update(packet_artifact=context['packet_artifact'], packet_digest=context['packet_digest'],
+        candidates=[generated], provenance={'context': context, 'response_receipt': receipt})
+    for key in ('packet_artifact', 'manifest_artifact', 'payload_artifact'):
+        view.add_edge('HAS_ARTIFACT', 'p1/obs', context[key], 'p1/research-' + key)
+    fields = {'candidate_kind': 'mathematical-claim', 'statement': 'True',
+        'formalization_spec': generated['formalization_spec'],
+        'source_ids': ['p1/obs', 'p1/c-1'], 'result_artifact': put(research)}
     view.add_node('p1/hypothesis', 'SpeculativeHypothesis', fields)
     view.add_edge('PROMOTED_TO', 'p1/hypothesis', 'p1/c-2', 'p1/promoted')
     view.add_edge('DEPENDS_ON', 'p1/c-1', 'p1/c-2', 'p1/depends')
@@ -244,3 +260,18 @@ def test_deployed_client_refreshes_complete_operations_after_compact_final(tmp_p
         assert saved['operation_evidence'] == 'operations.json'
         assert operations[0]['result']['initial_result']['run_id'] == 'p1/fr-initial'
         assert json.loads((tmp_path / 'operations.json').read_text()) == operations
+
+
+@pytest.mark.parametrize('change', ['missing', 'provider', 'raw', 'context', 'candidate'])
+def test_live_refinement_requires_captured_research_provenance(refinement_export, change):
+    from omegaclaw.deployed_refinement import research_provenance
+    graph, _ = refinement_export
+    hypothesis = graph.view.node('p1/hypothesis')
+    research = json.loads(graph.artifacts.get(hypothesis.fields['result_artifact']))
+    if change == 'missing': research.pop('provenance')
+    elif change == 'provider': research['provenance']['response_receipt']['provider'] = 'other'
+    elif change == 'raw': research['provenance']['response_receipt']['raw_text'] = '{}'
+    elif change == 'context': research['provenance']['context']['formal_run_id'] = 'other'
+    else: research['candidates'][0]['statement'] = 'Different candidate'
+    with pytest.raises(ValueError):
+        research_provenance(graph, research, hypothesis)
