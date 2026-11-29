@@ -652,7 +652,7 @@ class FormalWorkflow:
         if cancelled():
             return self._report(state, lifecycle='cancelled')
         if state.get('lemma_reuse') and service.view.node(certificate).fields['status'] == 'replay-accepted':
-            self._audit_lemma_reuse(operation, state, certificate)
+            self._audit_lemma_reuse(operation, state, certificate, cancelled=cancelled)
         if cancelled():
             return self._report(state, lifecycle='cancelled')
         with service.lock:
@@ -682,7 +682,7 @@ class FormalWorkflow:
             self._save(operation, state)
         return self._report(state)
 
-    def _audit_lemma_reuse(self, operation, state, certificate_id):
+    def _audit_lemma_reuse(self, operation, state, certificate_id, *, cancelled=lambda:False):
         from .lemma_reuse import _artifact, audit_parent_usage, validate_binding
         service = self.service
         reuse = state['lemma_reuse']
@@ -723,6 +723,27 @@ class FormalWorkflow:
             if profile is None or environment_binding(profile) != reuse['audit_environment']:
                 raise FormalV2Error('parent audit environment changed before usage verification')
             expected['audit_environment'] = reuse['audit_environment']
+        from .bounded_ledger import BoundedLedger
+        with service.lock:
+            task = BoundedLedger(service.jobs).child_owner(operation)
+            bounded = BoundedLedger(service.jobs).state(task) if task else {}
+        durable = bounded.get('request', {}).get('policy', {}).get('version') == 2
+        if 'lemma_use_audit_artifact' not in state and durable:
+            from .usage_audit import ParentUseAudit, MAX_MS
+            executor = ParentUseAudit(service)
+            request = {'task': task, 'parent_operation': operation, 'run_id': state['run_id'],
+                'binding': expected, 'budget': {'invocations': 1, 'milliseconds': MAX_MS},
+                'deadline': bounded['request']['deadline']}
+            def execute(timeout):
+                result = audit_parent_usage(source, parent_name, binding['lean_name'], lean=reuse['lean'], timeout=timeout, deadline=request['deadline'],
+                    **({'environment': profile} if profile else {}))
+                result.update({key: value for key, value in expected.items() if key not in result})
+                return result
+            terminal = executor.run(task, request, execute, cancelled=cancelled)
+            audit = {**terminal['audit'], **expected, 'format': 'persistent-atp-lemma-use-audit-v1',
+                'audit_policy': 'durable-use-v1', 'execution_receipt': terminal}
+            state['lemma_use_audit_artifact'] = service.artifacts.put(canonical_json(audit))
+            self._save(operation, state)
         if 'lemma_use_audit_artifact' not in state:
             remaining = min(state['replay_wall_clock_ms'] / 1000, state['deadline'] - time.time())
             if remaining <= 0:
@@ -733,6 +754,12 @@ class FormalWorkflow:
             state['lemma_use_audit_artifact'] = service.artifacts.put(canonical_json(audit))
             self._save(operation, state)  # BEFORE promoting the parent claim.
         audit = json.loads(_artifact(service, state['lemma_use_audit_artifact']))
+        if durable:
+            from .usage_audit import validate_attached_audit
+            terminal = validate_attached_audit(audit, task=task)
+            if terminal['request']['binding'] != expected or terminal['request']['parent_operation'] != operation or terminal['request']['run_id'] != state['run_id']:
+                raise FormalV2Error('parent audit executor identity changed')
+            if terminal['verdict'] != 'used': raise LemmaUsageRejected()
         if any(audit.get(key) != value for key, value in expected.items()):
             raise FormalV2Error('parent lemma usage audit binding changed')
         if (audit.get('used') is False and audit.get('exit_code') != 0

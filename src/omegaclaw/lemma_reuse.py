@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
+import time
 
 import hashlib
 
@@ -198,7 +199,7 @@ def prefix_source(binding, *, mode):
     return binding['source'].rstrip() + suffix
 
 
-def audit_parent_usage(source, parent_name, lemma_name, *, lean, timeout, environment=None):
+def audit_parent_usage(source, parent_name, lemma_name, *, lean, timeout, environment=None, deadline=None):
     """Fresh Lean checks the actual retained proof value for the lemma constant."""
     if any(not isinstance(name, str) or not _NAME.fullmatch(name) for name in (parent_name, lemma_name)):
         raise ValueError('parent usage audit requires simple Lean declaration names')
@@ -219,6 +220,11 @@ def audit_parent_usage(source, parent_name, lemma_name, *, lean, timeout, enviro
             from .reuse_environment import audit_environment, binding, validate_profile
             validate_profile(environment, lean=lean)
             kwargs = {'env': audit_environment(environment, directory), 'cwd': directory}
+        if deadline is not None:
+            timeout=min(timeout,deadline-time.time())
+            if timeout<=0:
+                from .usage_audit import AuditNotStarted
+                raise AuditNotStarted('parent audit deadline elapsed before compiler launch')
         result = subprocess.run([str(binary), str(path)], capture_output=True, text=True, timeout=timeout, **kwargs)
         if environment is not None:validate_profile(environment, lean=lean)
     output = (result.stdout + result.stderr)[-16000:]

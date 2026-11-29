@@ -128,6 +128,9 @@ def parent_use_audit(service, proof, parent, binding_ref, audit_ref):
     if not audit_ref or not any(e.dst_id == audit_ref for e in service.view.edges_from(parent['claim_id'], 'HAS_ARTIFACT')):
         raise ValueError('parent independent replay lacks a committed actual-use audit')
     audit = json.loads(_artifact(service, audit_ref))
+    if audit.get('audit_policy') == 'durable-use-v1' or 'execution_receipt' in audit:
+        from .usage_audit import validate_attached_audit
+        validate_attached_audit(audit)
     expected = {'format': 'persistent-atp-lemma-use-audit-v1', 'claim_id': parent['claim_id'],
         'certificate_id': parent['certificate_id'], 'certificate_hash': parent['certificate_hash'],
         'environment_hash': parent['environment_hash'], 'source_artifact_hash': parent['source_artifact_hash'],
