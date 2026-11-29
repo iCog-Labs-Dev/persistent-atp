@@ -223,6 +223,16 @@ def test_deployed_client_refreshes_complete_operations_after_compact_final(tmp_p
     import omegaclaw.container_acceptance as client
     from omegaclaw.probe_inputs import REPLY_PREFIX
     graph, outcome = refinement_export
+    # The deployed client checks the complete source specification, rather than
+    # the deliberately abbreviated historical spec used by the shared fixture.
+    from commit_gate.canon import canonical_json
+    spec = {'theorem': 'True', 'definitions': {}, 'assumptions': [], 'quantifier_domains': {},
+        'allowed_background': [], 'targets': ['True'], 'verification_policy': {'independent_lean_replay': True}}
+    graph.view.set_field('p1/c-1', 'theorem_spec_artifact', graph.artifacts.put(canonical_json(spec)))
+    alignment = graph.view.node('p1/al-parent')
+    review = json.loads(graph.artifacts.get(alignment.fields['report_artifact']))
+    review['spec_hash'] = content_hash(spec)
+    graph.view.set_field('p1/al-parent', 'report_artifact', graph.artifacts.put(canonical_json(review)))
     bundle = export_view(graph); raw = json.dumps(bundle).encode()
     outcome.update(revision=1, event_hash=bundle['head'][1])
     final, operations = coordinator_report(outcome)

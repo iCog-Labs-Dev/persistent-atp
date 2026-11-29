@@ -155,6 +155,8 @@ def run_cases(root, manifest, output, *, timeout=600, selected=(), policy=None, 
               'policy': normalise_policy(read_json(policy)[1] if policy else None),
               'timeout_seconds': timeout,
               'passed': False, 'cases': [], 'execution_status': 'running'}
+    from .evidence_report import source_revision
+    report['source_revision'] = source_revision(root)
     report_path = output / 'coverage.json'
     write_report(report_path, report)
     for index, case in enumerate(cases):
@@ -193,13 +195,20 @@ def run_cases(root, manifest, output, *, timeout=600, selected=(), policy=None, 
                 row['execution_status'] = 'deployment-failed'
                 row['diagnosis'] = 'deployment did not retain a task report; proof stages are unobserved'
             if (directory / 'proof-export.json').is_file():
-                row['stage_evidence'] = stages((directory / 'proof-export.json').read_bytes(), final, expected_spec=spec)
-                row['operational_passed'] = final.get('execution_settled') is True
-                row['mathematical_outcome'] = ('unsettled-execution' if not row['operational_passed'] else
-                    'direct-proof' if row['stage_evidence']['stopped_stage'] is None else 'completed-unverified')
+                raw_export = (directory / 'proof-export.json').read_bytes()
+                row['stage_evidence'] = stages(raw_export, final, expected_spec=spec)
+                from .evidence_report import classify_export
+                operations_path = directory / 'operations.json'
+                operations = json.loads(operations_path.read_bytes()) if operations_path.is_file() else []
+                row['classification'] = classify_export(raw_export, final, expected_spec=spec, operations=operations,
+                    source={'revision': report['source_revision'], 'inventory': report['source']})
+                row['operational_passed'] = row['classification']['operational_passed']
+                row['mathematical_outcome'] = row['classification']['mathematical_outcome']
                 # A mathematical expectation must be justified by the parent,
                 # not merely by a successful process or an operational pass.
                 if case['expect'] == 'verified' and row['stage_evidence']['stopped_stage'] is not None:
+                    row['passed'] = False
+                if case['expect'] == 'verified-refinement' and row['classification']['live_refinement_verified'] is not True:
                     row['passed'] = False
                 if case['expect'] == 'unverified' and (not row['operational_passed']
                         or final.get('formal_verified') is not False or row['stage_evidence']['stopped_stage'] is None):
@@ -219,9 +228,11 @@ def run_cases(root, manifest, output, *, timeout=600, selected=(), policy=None, 
                             '--profile', 'live-acceptance', 'down'], cwd=root, env=env, stdout=stream,
                             stderr=subprocess.STDOUT, timeout=90)
                     row['cleanup_exit_code'] = cleanup.returncode
-                    if cleanup.returncode: row['passed'] = False
+                    if cleanup.returncode:
+                        row['passed'] = False
+                        row['operational_passed'] = False
                 except (OSError, subprocess.TimeoutExpired) as error:
-                    row.update(cleanup_error=type(error).__name__, passed=False)
+                    row.update(cleanup_error=type(error).__name__, passed=False, operational_passed=False)
             report['counts'] = {'mathematical_outcomes': dict(Counter(r['mathematical_outcome'] for r in report['cases'])),
                 'operational_passes': sum(r['operational_passed'] for r in report['cases']),
                 'expectation_passes': sum(r['passed'] for r in report['cases']),

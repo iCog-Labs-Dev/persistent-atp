@@ -60,3 +60,14 @@ def test_research_moves_and_legacy_saved_responses_remain_speculative():
     assert ResearchWorkflow._validate_response({'candidates': [move]}) == [move]
     legacy = {key: value for key, value in candidate().items() if key not in {'candidate_kind', 'formalization_spec'}}
     assert ResearchWorkflow._validate_response({'candidates': [legacy]}, allow_legacy=True) == [legacy]
+
+
+def test_new_research_result_retains_received_content_and_legacy_shape():
+    identity = {'claim_id': 'p/c-1', 'formal_run_id': 'p/fr-1',
+        'packet_artifact': 'packet', 'packet_digest': 'digest'}
+    receipt = {'raw_text': 'captured provider output'}
+    args = ('p', 'p/obs', 'op', identity, [candidate()], 'fixture')
+    old = ResearchWorkflow._result(*args)
+    new = ResearchWorkflow._result(*args, receipt=receipt)
+    assert new.pop('provenance') == {'context': identity, 'response_receipt': receipt}
+    assert new == old

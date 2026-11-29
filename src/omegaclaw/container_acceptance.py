@@ -114,6 +114,14 @@ def main(argv=None):
             from .deployed_refinement import assess_refinement_export
             result['refinement'] = assess_refinement_export((output / 'proof-export.json').read_bytes(), final,
                 task['refinement_budget'], literal_target=spec['theorem'], operations=operations)
+        from .evidence_report import classify_export
+        inventory_path = Path('/opt/atp/runtime-source.json')
+        result['classification'] = classify_export((output / 'proof-export.json').read_bytes(), final,
+            operations=operations, expected_spec=spec,
+            source={'inventory': json.loads(inventory_path.read_bytes()) if inventory_path.is_file() else None,
+                'revision': None})
+        result['rendering_incomplete'] = True
+        result['evidence_references'] = {'operations': 'operations.json', 'export': 'proof-export.json'}
         result['passed'] = True
         return 0
     except Exception as error:

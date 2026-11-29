@@ -668,6 +668,11 @@ class TaskWorkflow:
             settlements.append(None)
         result['execution_settled'] = False if False in settlements else None if None in settlements else True
         result['execution_may_continue'] = result['execution_settled'] is not True
+        result['rendering_incomplete'] = result['literal_target_incomplete'] or any(
+            isinstance(result.get(key), dict) and result[key].get('rendering_incomplete') is True
+            for key in ('audit', 'export', 'cycle', 'research'))
+        result['evidence_references'] = {'operations': result['operations'],
+            'export_artifact': (task.get('export') or {}).get('export_artifact')}
         label = "Target verified by receiver" if verified is True else "Target remains unverified" if verified is False else "Target verification status unavailable"
         # Audit/export identities are preserved even if they describe an older
         # revision. Do not claim they certify the latest digest after a race.

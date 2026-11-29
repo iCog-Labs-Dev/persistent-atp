@@ -17,18 +17,20 @@ PHASES = {'initial': ('proof-cycle','initial'), 'research': ('lemma-bridge',None
     'refine': ('parent-refine','parent'), 'report': ('proof-audit',None)}
 
 
-def verified_claim(service, proof, claim_id):
+def verified_claim(service, proof, claim_id, *, declaration_id=None, run_id=None):
     claim=_node(service,claim_id,'Claim')
     if claim.fields.get('status')!='lean-verified':raise ValueError('claim is not Lean verified')
     for edge in service.view.edges_from(claim_id,'PROVED_BY'):
         cert=_node(service,edge.dst_id,'Certificate');fields=cert.fields
         if fields.get('status')!='replay-accepted':continue
+        if run_id is not None and fields.get('producer_run_id') != run_id: continue
         if (not claim_id.startswith(proof+'/') or fields.get('protocol_version')!=2
                 or fields.get('input_kind')!='source'):
             raise ValueError('verified claim lacks source-backed protocol-2 evidence')
         declarations=service.view.edges_from(cert.node_id,'CERTIFIES')
         if len(declarations)!=1:raise ValueError('certificate does not identify one declaration')
         declaration=_node(service,declarations[0].dst_id,'FormalDeclaration')
+        if declaration_id is not None and declaration.node_id != declaration_id: continue
         if (declaration.fields.get('lean_source_artifact')!=fields['source_artifact_hash']
                 or declaration.fields.get('lean_name')!=fields['source_declaration']):
             raise ValueError('verified declaration differs from certificate source')

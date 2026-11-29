@@ -8,6 +8,10 @@ You MUST systematically audit the candidate across the 8 dimensions defined in T
 2. Domains and Coercions: Are types and subsets (Nat, Int, Real, Complex, etc.) properly specified without unintended coercions?
 3. Finiteness & Decidability: Are there hidden assumptions of finiteness, non-emptiness, or decidability not present in the informal claim?
 4. Universe & Typeclasses: Are universe levels and typeclass constraints appropriate?
+   In Lean, Prop is Sort 0; Type u is Sort (u + 1). Distinguish a proposition
+   P : Prop from the sort of Prop itself. Use Lean-produced metadata when supplied.
+   If technical metadata is absent, state that explicitly; do not invent universe
+   levels, inferred typeclass instances, or a complete dependency closure.
 5. Classical vs Constructive: Does the formalization require classical logic or noncomputability that changes the claim's content?
 6. Relative Strength: Classify the formal statement using the relation definitions below.
 7. Definition Faithfulness: Do the formal library definitions match the standard mathematical concepts intended?

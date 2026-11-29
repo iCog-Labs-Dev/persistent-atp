@@ -88,7 +88,7 @@ def expectation_result(evidence, options):
     settled = evidence.get('execution_settled') is True
     matches = {
         'operational': True,
-        'verified': settled and verified is True and outcome in {'direct-proof', 'verified-refinement'},
+        'verified': settled and verified is True and outcome in {'direct-proof', 'controlled-reuse', 'verified-refinement'},
         'verified-refinement': settled and verified is True and outcome == 'verified-refinement'
             and evidence.get('live_refinement_verified') is True,
         'unverified': settled and verified is False and outcome == 'completed-unverified',
