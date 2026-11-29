@@ -173,6 +173,12 @@ def test_saved_response_survives_restart_without_duplicate_generation(research, 
 
 def test_legacy_saved_result_preserves_recorded_provider(research, monkeypatch):
     saved = interrupt_before_commit(research, monkeypatch)
+    # Historical artifacts did not embed response provenance. Removing only
+    # private receipt metadata from a new artifact creates an inconsistent
+    # record, rather than a legacy fixture.
+    artifact = json.loads(research.service.artifacts.get(saved['result_artifact']))
+    artifact.pop('provenance')
+    saved['result_artifact'] = research.service.artifacts.put(canonical_json(artifact))
     saved.pop("provider")  # Operations prepared before provider pinning existed.
     for key in ('response_receipt', 'response_receipt_version', 'generation_started'):
         saved.pop(key, None)  # Such records also predate raw-response receipts.
@@ -180,6 +186,20 @@ def test_legacy_saved_result_preserves_recorded_provider(research, monkeypatch):
     research.restart(provider="replacement-provider")
     assert research.run()["result_artifact"] == saved["result_artifact"]
     assert len(research.llm.history) == 1
+
+
+@pytest.mark.parametrize('missing', ['response_receipt', 'response_receipt_version', 'provider', 'all'])
+def test_incomplete_new_provenance_record_is_rejected_without_regeneration(research, monkeypatch, missing):
+    saved = interrupt_before_commit(research, monkeypatch)
+    assert 'provenance' in json.loads(research.service.artifacts.get(saved['result_artifact']))
+    for key in (('response_receipt', 'response_receipt_version', 'provider') if missing == 'all' else (missing,)):
+        saved.pop(key)
+    research.service.jobs.save_research(research.operation_id, saved)
+    research.restart(provider='replacement-provider')
+    with pytest.raises(ContractError):
+        research.run()
+    assert len(research.llm.history) == 1
+    assert research.service.store.head('p1')[0] == research.revision
 
 
 def test_provider_change_before_generation_requires_reconciliation(research, monkeypatch):
