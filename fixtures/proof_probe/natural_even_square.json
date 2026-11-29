@@ -1,0 +1,19 @@
+{
+  "theorem": "Prove that for every natural number n, if n is even, then n² is even.",
+  "definitions": {
+    "natural numbers": "All variables and existential witnesses range over natural numbers, including zero.",
+    "even n": "There exists a natural number k such that n = k + k.",
+    "n²": "n * n."
+  },
+  "assumptions": [],
+  "quantifier_domains": {"n": "Nat", "k": "Nat"},
+  "allowed_background": ["The pinned Lean/Mathlib environment and its natural-number arithmetic."],
+  "targets": ["For every natural number n, if there exists a natural number k such that n = k + k, then there exists a natural number m such that n * n = m + m."],
+  "verification_policy": {
+    "independent_lean_replay": true,
+    "preserve_universal_quantifier": true,
+    "preserve_evenness_assumption": true,
+    "preserve_definitions": true,
+    "independently_verify_generated_lemmas_before_reuse": true
+  }
+}

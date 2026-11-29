@@ -8,11 +8,13 @@ import re
 import subprocess
 import time
 import uuid
+from collections import Counter
+from datetime import datetime, timezone
 
 from .deployed_refinement import exported_service
 from .deployment_manifest import source_identity
-from .probe_inputs import EXPECTATIONS, read_json
-from .specification import validate_spec
+from .probe_inputs import EXPECTATIONS, read_json, normalise_policy
+from .specification import validate_spec, parse_json
 
 
 def write_report(path, value):
@@ -22,9 +24,9 @@ def write_report(path, value):
     pending.replace(path)
 
 
-def load_cases(path):
+def load_cases(path, *, manifest_bytes=None):
     path = Path(path).resolve()
-    manifest = read_json(path)[1]
+    manifest = read_json(path)[1] if manifest_bytes is None else parse_json(manifest_bytes.decode('utf-8'))
     if manifest.get('format') != 'persistent-atp-proof-probe-cases-v1' or not manifest.get('cases'):
         raise ValueError('proof coverage requires a nonempty versioned case manifest')
     seen, cases = set(), []
@@ -139,14 +141,19 @@ def stages(raw, final=None, *, target_claim_id=None, expected_spec=None):
 
 def run_cases(root, manifest, output, *, timeout=600, selected=(), policy=None, run=subprocess.run, keep_services=False):
     root, output = Path(root).resolve(), Path(output).resolve()
-    cases = load_cases(manifest)
+    manifest_bytes = read_json(manifest)[0]
+    cases = load_cases(manifest, manifest_bytes=manifest_bytes)
     selected = set(selected)
     if selected - {r['id'] for r in cases}: raise ValueError('unknown selected proof case')
     cases = [r for r in cases if not selected or r['id'] in selected]
     if output.exists() and any(output.iterdir()): raise ValueError('coverage output must be a new empty evidence directory')
     output.mkdir(parents=True, exist_ok=True)
+    (output / 'cases-input.json').write_bytes(manifest_bytes)
     report = {'format': 'persistent-atp-mathematical-coverage-v1', 'source': source_identity(root),
-              'manifest_sha256': 'sha256:' + hashlib.sha256(Path(manifest).read_bytes()).hexdigest(),
+              'manifest_sha256': 'sha256:' + hashlib.sha256(manifest_bytes).hexdigest(),
+              'evidence_date': datetime.now(timezone.utc).isoformat(),
+              'policy': normalise_policy(read_json(policy)[1] if policy else None),
+              'timeout_seconds': timeout,
               'passed': False, 'cases': [], 'execution_status': 'running'}
     report_path = output / 'coverage.json'
     write_report(report_path, report)
@@ -159,13 +166,16 @@ def run_cases(root, manifest, output, *, timeout=600, selected=(), policy=None, 
         env = {**os.environ, 'COMPOSE_PROJECT_NAME': project}
         command = ['bash', str(root / 'scripts/test-container-case.sh'), str(directory),
             '--spec', '/evidence/theorem-spec-input.json', '--expect', case['expect'], '--timeout', str(timeout)]
-        if policy: command += ['--policy', policy]
+        command += ['--policy', '/evidence/policy-input.json']
         started = time.monotonic()
         directory.mkdir()
+        write_report(directory / 'policy-input.json', report['policy'])
         spec_bytes = bytes.fromhex(case['spec_bytes_hex'])
         (directory / 'theorem-spec-input.json').write_bytes(spec_bytes)
         spec = validate_spec(json.loads(spec_bytes))
         row['spec_input'] = 'theorem-spec-input.json'
+        row['mathematical_outcome'] = 'infrastructure-failure'
+        row['operational_passed'] = False
         try:
             with (directory / 'runner.log').open('w') as stream:
                 completed = run(command, cwd=root, env=env, stdout=stream, stderr=subprocess.STDOUT, timeout=timeout + 360)
@@ -184,11 +194,22 @@ def run_cases(root, manifest, output, *, timeout=600, selected=(), policy=None, 
                 row['diagnosis'] = 'deployment did not retain a task report; proof stages are unobserved'
             if (directory / 'proof-export.json').is_file():
                 row['stage_evidence'] = stages((directory / 'proof-export.json').read_bytes(), final, expected_spec=spec)
+                row['operational_passed'] = final.get('execution_settled') is True
+                row['mathematical_outcome'] = ('unsettled-execution' if not row['operational_passed'] else
+                    'direct-proof' if row['stage_evidence']['stopped_stage'] is None else 'completed-unverified')
+                # A mathematical expectation must be justified by the parent,
+                # not merely by a successful process or an operational pass.
+                if case['expect'] == 'verified' and row['stage_evidence']['stopped_stage'] is not None:
+                    row['passed'] = False
+                if case['expect'] == 'unverified' and (not row['operational_passed']
+                        or final.get('formal_verified') is not False or row['stage_evidence']['stopped_stage'] is None):
+                    row['passed'] = False
             else:
                 row['stage_evidence'] = {'stopped_stage': 'unobserved', 'stages': {}}
                 row['passed'] = False
         except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError) as error:
-            row.update(execution_status='failed', diagnosis=type(error).__name__, passed=False)
+            row.update(execution_status='failed', diagnosis=type(error).__name__ + ': ' + str(error), passed=False,
+                operational_passed=False, mathematical_outcome='infrastructure-failure')
         finally:
             row['elapsed_seconds'] = round(time.monotonic() - started, 3)
             if not keep_services and (directory / 'case.override.json').is_file():
@@ -201,6 +222,10 @@ def run_cases(root, manifest, output, *, timeout=600, selected=(), policy=None, 
                     if cleanup.returncode: row['passed'] = False
                 except (OSError, subprocess.TimeoutExpired) as error:
                     row.update(cleanup_error=type(error).__name__, passed=False)
+            report['counts'] = {'mathematical_outcomes': dict(Counter(r['mathematical_outcome'] for r in report['cases'])),
+                'operational_passes': sum(r['operational_passed'] for r in report['cases']),
+                'expectation_passes': sum(r['passed'] for r in report['cases']),
+                'attempts': len(report['cases'])}
             write_report(report_path, report)
         if row.get('cleanup_error') or row.get('cleanup_exit_code', 0):
             # Another project may otherwise contend with containers whose
@@ -222,7 +247,7 @@ def main(argv=None):
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--case', action='append', default=[])
     parser.add_argument('--timeout', type=int, default=600)
-    parser.add_argument('--policy', help='path visible inside the deployed acceptance container')
+    parser.add_argument('--policy', help='host policy JSON snapshotted before any case is dispatched')
     parser.add_argument('--keep-services', action='store_true')
     args = parser.parse_args(argv)
     if not 1 <= args.timeout <= 3600: parser.error('timeout must be within 1..3600 seconds')

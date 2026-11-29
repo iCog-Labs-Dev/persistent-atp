@@ -2,13 +2,55 @@
   "format": "persistent-atp-proof-probe-cases-v1",
   "scope": "Independent single-theorem runs in the existing pinned Init,Mathlib environment. Expectations are benchmark goals, not claims that these cases have passed live.",
   "cases": [
-    {"id": "truth", "spec": "truth.json", "expect": "verified"},
-    {"id": "implication", "spec": "implication.json", "expect": "verified"},
-    {"id": "conjunction", "spec": "conjunction.json", "expect": "verified"},
-    {"id": "natural-add-zero", "spec": "natural_add_zero.json", "expect": "verified"},
-    {"id": "real-add-commutativity", "spec": "real_add_commutativity.json", "expect": "verified"},
-    {"id": "real-cancel-nonzero", "spec": "real_cancel_nonzero.json", "expect": "verified"},
-    {"id": "logarithm", "spec": "logarithm.json", "expect": "operational"},
-    {"id": "false-control", "spec": "false_control.json", "expect": "unverified"}
+    {
+      "id": "truth",
+      "spec": "truth.json",
+      "expect": "verified"
+    },
+    {
+      "id": "implication",
+      "spec": "implication.json",
+      "expect": "verified"
+    },
+    {
+      "id": "conjunction",
+      "spec": "conjunction.json",
+      "expect": "verified"
+    },
+    {
+      "id": "natural-add-zero",
+      "spec": "natural_add_zero.json",
+      "expect": "verified"
+    },
+    {
+      "id": "natural-even-square",
+      "spec": "natural_even_square.json",
+      "expect": "verified"
+    },
+    {
+      "id": "odd-natural-sum",
+      "spec": "odd_natural_sum.json",
+      "expect": "verified"
+    },
+    {
+      "id": "real-add-commutativity",
+      "spec": "real_add_commutativity.json",
+      "expect": "verified"
+    },
+    {
+      "id": "real-cancel-nonzero",
+      "spec": "real_cancel_nonzero.json",
+      "expect": "verified"
+    },
+    {
+      "id": "logarithm",
+      "spec": "logarithm.json",
+      "expect": "operational"
+    },
+    {
+      "id": "false-control",
+      "spec": "false_control.json",
+      "expect": "unverified"
+    }
   ]
 }

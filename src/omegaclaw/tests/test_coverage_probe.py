@@ -17,7 +17,7 @@ MANIFEST = ROOT / 'fixtures/proof_probe/cases.json'
 
 def test_declared_suite_covers_arithmetic_reals_assumptions_and_false_control():
     cases = load_cases(MANIFEST)
-    assert {'natural-add-zero', 'real-add-commutativity', 'real-cancel-nonzero', 'logarithm', 'false-control'} <= {r['id'] for r in cases}
+    assert {'natural-add-zero', 'real-add-commutativity', 'real-cancel-nonzero', 'logarithm', 'false-control', 'natural-even-square', 'odd-natural-sum'} <= {r['id'] for r in cases}
     assert all(r['spec_sha256'].startswith('sha256:') for r in cases)
 
 
@@ -92,7 +92,7 @@ def test_evidence_processing_failure_clears_previously_passing_case(tmp_path, fa
     report = run_cases(ROOT, manifest, tmp_path / 'new', run=execute)
     assert report['passed'] is False
     assert report['cases'][0]['passed'] is False
-    if failure == 'corrupt-export': assert report['cases'][0]['diagnosis'] == 'JSONDecodeError'
+    if failure == 'corrupt-export': assert report['cases'][0]['diagnosis'].startswith('JSONDecodeError:')
 
 
 def test_container_consumes_the_exact_immutable_custom_input(tmp_path):
@@ -197,3 +197,24 @@ def test_newest_parent_declaration_precedes_an_older_search(refinement_export, v
     assert report['stopped_stage'] == expected
     old = next(row for row in report['attempts'] if row['run_id'] == 'p1/fr-old')
     assert old['declaration_ids'] == ['p1/fd-parent']
+
+
+def test_manifest_policy_and_all_outcomes_are_retained(tmp_path):
+    from omegaclaw.probe_inputs import DEFAULT_POLICY
+    policy = tmp_path / 'policy.json'
+    policy.write_text(json.dumps(DEFAULT_POLICY))
+    calls = []
+    def execute(command, **kwargs):
+        calls.append(command)
+        directory = Path(command[2])
+        assert command[command.index('--policy') + 1] == '/evidence/policy-input.json'
+        assert json.loads((directory / 'policy-input.json').read_text()) == DEFAULT_POLICY
+        policy.write_text('{}')
+        return SimpleNamespace(returncode=1)
+    report = run_cases(ROOT, MANIFEST, tmp_path / 'new', selected=['natural-even-square', 'odd-natural-sum'],
+        policy=str(policy), run=execute)
+    assert len(calls) == 2
+    assert (tmp_path / 'new/cases-input.json').read_bytes() == MANIFEST.read_bytes()
+    assert report['counts'] == {'attempts': 2, 'operational_passes': 0,
+        'expectation_passes': 0, 'mathematical_outcomes': {'infrastructure-failure': 2}}
+    assert report['evidence_date'] and report['timeout_seconds'] == 600

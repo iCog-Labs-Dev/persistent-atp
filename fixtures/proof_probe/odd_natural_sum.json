@@ -1,0 +1,27 @@
+{
+  "theorem": "Prove that the sum of the first n odd natural numbers is n², for every natural number n.",
+  "definitions": {
+    "natural numbers": "n and every summation index range over natural numbers, including zero.",
+    "first n odd natural numbers": "The terms 2 * k + 1 for natural indices k with 0 <= k and k < n, so k = 0 is included and k = n is excluded.",
+    "sum": "The existing Lean/Mathlib finite sum over Finset.range n, with summand 2 * k + 1. Use the existing finite-sum definitions; do not introduce a replacement recursive sum.",
+    "empty sum": "The sum over Finset.range 0 is 0.",
+    "n²": "The square of n in the natural numbers, n ^ 2."
+  },
+  "assumptions": [],
+  "quantifier_domains": {"n": "Nat", "k": "Nat"},
+  "allowed_background": [
+    "The pinned Lean/Mathlib environment, its existing finite sums and Finset.range definitions, and natural-number arithmetic.",
+    "If the initial bounded search is unresolved, investigate mathematical induction on n and a supporting lemma for the finite-sum successor step. Preserve the original universally quantified theorem."
+  ],
+  "targets": ["For every natural number n, the Mathlib finite sum of 2 * k + 1 over all k in Finset.range n equals n ^ 2."],
+  "verification_policy": {
+    "independent_lean_replay": true,
+    "preserve_universal_quantifier": true,
+    "use_existing_mathlib_finite_sums": true,
+    "preserve_zero_inclusive_n_exclusive_range": true,
+    "replace_with_numerical_examples": false,
+    "unresolved_search": "Retain a typed obstruction and investigate induction with a supporting mathematical lemma.",
+    "lemma_reuse": "Formalize and independently verify a proposed lemma before gate admission and parent reuse; audit that the subsequent parent proof actually uses the admitted lemma.",
+    "retain": "Dependencies, selected proof witness, source and review artifacts, search evidence, cumulative resource accounting, and final independent replay and verification status."
+  }
+}
