@@ -38,7 +38,7 @@ from .contracts import (
 )
 from .errors import ContextValidationError
 from .finalize import finalize_packet
-from .selection import REASON_OVER_TEXT_BUDGET, duplicate_reason
+from .selection import REASON_OVER_TEXT_BUDGET, duplicate_reason, trailing_ordinal
 
 DEFAULT_COMPILER_VERSION = "context/1"
 DEFAULT_RENDERING_VERSION = "text/1"
@@ -417,14 +417,25 @@ def compile_research(
             mandatory=True,
         ),
     ]
-    for key, category, src in supporting:
+    # Compute hybrid-v4 admission priorities (lower = admitted first under budget).
+    active_origin = active_state.body.get("origin_state")
+    admission_order = sorted(
+        range(len(supporting)),
+        key=lambda i: _admission_rank(supporting[i][1], supporting[i][2], task, active_origin),
+    )
+    admission_priority = {idx: rank for rank, idx in enumerate(admission_order)}
+
+    for idx, (_, category, src) in enumerate(supporting):
+        raw_group = src.body.get("group_id") or src.body.get("evidence_for")
+        group_id = raw_group if isinstance(raw_group, str) and raw_group.strip() else None
         sections.append(
             Section(
                 key=f"support:{src.ref.source_id}",
                 heading=f"{_CATEGORY_LABEL[category]} {src.ref.source_id} [{src.status}]",
                 body=src.text,
-                priority=key[0] * 2 + key[1],
+                priority=admission_priority[idx],
                 source_id=src.ref.source_id,
+                group_id=group_id,
             )
         )
     sections.append(Section("schema", "Output schema", task.output_schema, mandatory=True))
@@ -465,6 +476,42 @@ def compile_research(
         rendering_version=rendering_version,
     )
     return ResearchCompilation(result=result, token_count=fit.token_count)
+
+
+def _admission_rank(
+    category: str,
+    src: _Source,
+    task: ResearchTask,
+    active_origin: object,
+) -> tuple[int, int, int, str]:
+    """Hybrid-v4 budget admission order: move-linked -> active verified/feedback -> active failures -> general/alternatives, newest first."""
+    formal_ids = src.body.get("formal_state_ids")
+    origin_linked = (
+        isinstance(active_origin, str)
+        and isinstance(formal_ids, (list, tuple))
+        and active_origin in formal_ids
+    )
+    move_linked = src.move_id == task.selected_move_id
+    state_linked = src.state_id == task.active_state_id or origin_linked
+    verified_lemma = category == "lemma" and src.status in {
+        ClaimStatus.LEAN_VERIFIED.value,
+        ClaimStatus.FORMALLY_CLOSED.value,
+    }
+
+    if move_linked:
+        tier = 0
+    elif state_linked and verified_lemma:
+        tier = 1
+    elif state_linked and category in ("feedback", "lemma"):
+        tier = 2
+    elif state_linked and category == "failure":
+        tier = 3
+    elif verified_lemma:
+        tier = 4
+    else:
+        tier = 5
+
+    return (tier, CATEGORY_RANK[category], -trailing_ordinal(src.ref.source_id), src.ref.source_id)
 
 
 def _support_category(source_type: str, categories: Mapping[str, str]) -> str:

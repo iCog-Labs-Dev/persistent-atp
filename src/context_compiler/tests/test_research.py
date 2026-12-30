@@ -321,15 +321,29 @@ class ResearchSelectionPolicyTests(unittest.TestCase):
                 prefix: sum(1 for i, x in d.items() if i.startswith(prefix) and x.included)
                 for prefix in ("fx", "cx", "mx")
             }
-            # Failures outrank lemmas, which outrank alternative moves: a lower
-            # category appears only once every higher one is fully included.
-            if counts["cx"]:
-                self.assertEqual(counts["fx"], 40, budget)
-            if counts["mx"]:
+            # Active-state lemmas (cx) outrank active-state failures (fx),
+            # which outrank alternative moves (mx).
+            if counts["fx"]:
                 self.assertEqual(counts["cx"], 40, budget)
+            if counts["mx"]:
+                self.assertEqual(counts["fx"], 40, budget)
         tight = decisions(compile_research(*make(oversized(), budget=400)))
-        self.assertTrue(any(i.startswith("fx") and x.included for i, x in tight.items()))
-        self.assertFalse(any(i.startswith("cx") and x.included for i, x in tight.items()))
+        self.assertTrue(any(i.startswith("cx") and x.included for i, x in tight.items()))
+        self.assertFalse(any(i.startswith("mx") and x.included for i, x in tight.items()))
+
+    def test_move_linked_feedback_and_recent_failure_beat_old_failure(self):
+        extra = {
+            "att-2": {"status": ATTEMPT, "summary": "Old failure " + ("x" * 100),
+                      "state_id": "s1", "_type": "attempt"},
+            "att-14": {"status": ATTEMPT, "summary": "Recent failure " + ("y" * 100),
+                       "state_id": "s1", "_type": "attempt"},
+        }
+        full = compile_research(*make(extra))
+        # Tight budget that fits mandatory + move feedback k1 + recent att-14, but drops m2 and old att-2
+        d = decisions(compile_research(*make(extra, budget=full.token_count - 45)))
+        self.assertTrue(d["k1"].included)
+        self.assertTrue(d["att-14"].included)
+        self.assertFalse(d["att-2"].included)
 
     def test_dropped_set_is_nested_as_the_budget_shrinks(self):
         previous = None

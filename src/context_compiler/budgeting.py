@@ -52,6 +52,7 @@ class Section:
     mandatory: bool = False
     truncatable: bool = False
     source_id: str | None = None
+    group_id: str | None = None
 
     def __post_init__(self) -> None:
         for name in ("key", "heading"):
@@ -62,6 +63,10 @@ class Section:
             raise ContextValidationError("body must be a string")
         if isinstance(self.priority, bool) or not isinstance(self.priority, int):
             raise ContextValidationError("priority must be an integer")
+        if self.group_id is not None and (
+            not isinstance(self.group_id, str) or not self.group_id.strip()
+        ):
+            raise ContextValidationError("group_id must be a non-empty string or None")
 
 
 @dataclass(frozen=True)
@@ -155,18 +160,33 @@ def fit_sections(
             "mandatory sections exceed the text budget"
         )
 
-    optional = sorted(
-        (s for s in sections if not s.mandatory),
-        key=lambda s: (s.priority, index[s.key]),
+    # Group optional sections by group_id (ungrouped sections form singleton groups)
+    # so paired claims/evidence are admitted or dropped atomically.
+    groups_by_id: dict[str, list[Section]] = {}
+    group_order: list[str] = []
+    for s in sections:
+        if s.mandatory:
+            continue
+        gid = f"group:{s.group_id}" if s.group_id is not None else f"single:{s.key}"
+        if gid not in groups_by_id:
+            groups_by_id[gid] = []
+            group_order.append(gid)
+        groups_by_id[gid].append(s)
+
+    ordered_groups = sorted(
+        (groups_by_id[gid] for gid in group_order),
+        key=lambda grp: min((s.priority, index[s.key]) for s in grp),
     )
     truncated: list[str] = []
-    for cand in optional:
-        chosen[cand.key] = cand
-        current = ordered()
-        if _fits(current, budget.max_tokens, counter, render):
+    for group in ordered_groups:
+        for cand in group:
+            chosen[cand.key] = cand
+        if _fits(ordered(), budget.max_tokens, counter, render):
             continue
-        del chosen[cand.key]
-        if cand.truncatable:
+        for cand in group:
+            del chosen[cand.key]
+        if len(group) == 1 and group[0].truncatable:
+            cand = group[0]
             before = ordered()
             position = sum(1 for s in before if index[s.key] < index[cand.key])
             shortened = _truncate_to_fit(
