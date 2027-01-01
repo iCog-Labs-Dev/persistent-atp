@@ -64,6 +64,21 @@ class BudgetingTests(unittest.TestCase):
         self.assertEqual(first.text, second.text)
         self.assertLessEqual(first.token_count, 60)
 
+    def test_atomic_group_is_admitted_or_dropped_together(self):
+        sections = [
+            Section("m", "M", "must", mandatory=True),
+            Section("claim", "Claim", "c" * 40, priority=1, group_id="pair-1"),
+            Section("evidence", "Evidence", "e" * 160, priority=1, group_id="pair-1"),
+            Section("other", "Other", "o" * 80, priority=2),
+        ]
+        # Budget fits m + other (or m + claim alone), but NOT m + claim + evidence.
+        # Atomic group_id must drop both claim and evidence together.
+        fit = fit_sections(sections, TextBudget(45), CharHeuristicTokenCounter())
+        kept_keys = [s.key for s in fit.kept]
+        self.assertNotIn("claim", kept_keys)
+        self.assertNotIn("evidence", kept_keys)
+        self.assertIn("other", kept_keys)
+
 
 if __name__ == "__main__":
     unittest.main()
